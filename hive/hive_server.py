@@ -76,7 +76,7 @@ DEFAULTS = {
     "LINKCHECK_PER_HOUR": "60",     # at most this many domains an hour, fleet-wide
     # 2.0: the attack map. Where your servers are: latitude, longitude, a name.
     "HOME": "",
-    "ATTACK_DAYS": "30",
+    "ATTACK_DAYS": "365",
     # 2.0: the library of themes and plugins. 0 turns it off.
     "LIBRARY": "1",
     "LIBRARY_PUBKEY": "",           # minisign public key, to show whether a signature is good
@@ -870,7 +870,7 @@ class Hive:
         self.links = LinkWorker(cfg, self.store)
         self.fails = {}   # ip -> [count, first_at]
         self.fails_lock = threading.Lock()
-        self.tickets = {}           # one upload each, for ten minutes
+        self.tickets = {}           # (user, until, None: one change; or the SHA-256 that may be uploaded)
         self.uploading = threading.Lock()
         self.libdir = os.path.join(cfg["DATA_DIR"], "library")
         os.makedirs(self.libdir, mode=0o700, exist_ok=True)
@@ -919,7 +919,8 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/pages.js": ("pages.js", "application/javascript; charset=utf-8"),
           "/attacks.js": ("attacks.js", "application/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8"),
-          "/favicon.svg": ("favicon.svg", "image/svg+xml")}
+          "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+          "/seal.svg": ("seal.svg", "image/svg+xml")}
 
 
 def make_handler(hive):
@@ -1049,6 +1050,10 @@ def make_handler(hive):
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             if path == "/api/v1/attacks":
                 return self._send(200, self.attacks(now, q))
+            if path == "/api/v1/attacks/log":
+                return self._send(200, self.attack_log(now, q))
+            if path == "/api/v1/attacks.csv":
+                return self.attack_csv(now, q, user)
             if path == "/api/v1/blocks":
                 return self._send(200, self.blocks(now))
             if path == "/api/v1/vulns":
@@ -1096,7 +1101,7 @@ def make_handler(hive):
             """after=SEQ: only what arrived since, for the live map."""
             def num(k, d, hi):
                 return _n((q.get(k) or [d])[0], 0, hi, int, d)
-            hours, after = max(1, num("hours", 24, 720)), num("after", 0, 1 << 60)
+            hours, after = max(1, num("hours", 24, 8784)), num("after", 0, 1 << 60)
             cut = int(now) - hours * 3600
             with hive.store.conn() as c:
                 seq = c.execute("SELECT COALESCE(MAX(seq),0) FROM attacks").fetchone()[0]
@@ -1107,6 +1112,7 @@ def make_handler(hive):
                 if after:
                     return out
                 t = c.execute("SELECT COUNT(*) n, COUNT(DISTINCT ip) ips, COALESCE(SUM(blocked),0) b FROM attacks WHERE at>=?", (cut,)).fetchone()
+                out["kept"] = {"days": int(cfg["ATTACK_DAYS"]), "since": c.execute("SELECT MIN(at) FROM attacks").fetchone()[0] or 0}
                 out["total"] = {"attacks": t["n"], "ips": t["ips"], "blocked": t["b"]}
                 for k, col in (("countries", "cn"), ("kinds", "what"), ("sites", "site"), ("networks", "net")):
                     out[k] = [[r[0] or "", r[1]] for r in c.execute(
@@ -1126,6 +1132,50 @@ def make_handler(hive):
                     if st:
                         out["blind"].append([n["name"], st])
             return out
+
+        def _log_where(self, now, q):
+            """hours, q (every word must be in it somewhere) and site, as SQL with
+            its values apart."""
+            hours = max(1, _n((q.get("hours") or [24])[0], 0, 8784, int, 24))
+            sql, args = "at>=?", [int(now) - hours * 3600]
+            site = _s((q.get("site") or [""])[0], 120).lower()
+            if site:
+                sql, args = sql + " AND site=?", args + [site]
+            for w in _s((q.get("q") or [""])[0], 120).split()[:6]:
+                w = "%" + re.sub(r"([\\\\%_])", r"\\\1", w) + "%"
+                sql += " AND (ip LIKE ? ESCAPE '\\' OR cn LIKE ? ESCAPE '\\' OR net LIKE ? ESCAPE '\\' OR what LIKE ? ESCAPE '\\' OR site LIKE ? ESCAPE '\\')"
+                args += [w] * 5
+            return sql, args
+
+        def attack_log(self, now, q):
+            """The attacks one by one, newest first, 100 at a time; before=AT.SEQ
+            goes on from the last one shown."""
+            sql, args = self._log_where(now, q)
+            with hive.store.conn() as c:
+                total = c.execute("SELECT COUNT(*) FROM attacks WHERE " + sql, args).fetchone()[0]
+                m = re.fullmatch(r"(\d{1,12})\.(\d{1,12})", (q.get("before") or [""])[0])
+                if m:
+                    sql, args = sql + " AND (at<? OR (at=? AND seq<?))", args + [int(m.group(1)), int(m.group(1)), int(m.group(2))]
+                rows = c.execute("SELECT * FROM attacks WHERE " + sql + " ORDER BY at DESC, seq DESC LIMIT 101", args).fetchall()
+            return {"now": int(now), "total": total, "next": "%d.%d" % (rows[99]["at"], rows[99]["seq"]) if len(rows) > 100 else "",
+                    "rows": [[r["at"], r["ip"], r["cn"], r["net"], r["site"], r["what"], r["hits"], r["blocked"]] for r in rows[:100]]}
+
+        def attack_csv(self, now, q, user):
+            sql, args = self._log_where(now, q)
+            def cell(v):
+                # Attackers write part of this, and a spreadsheet runs a cell
+                # that starts like a formula.
+                v = str(v if v is not None else "")
+                v = "'" + v if v[:1] in "=+-@\t\r" else v
+                return '"' + v.replace('"', '""') + '"'
+            with hive.store.conn() as c:
+                out = ["time_utc,address,country,network,site,scenario,events,blocked"]
+                for r in c.execute("SELECT * FROM attacks WHERE " + sql + " ORDER BY at DESC, seq DESC LIMIT 200000", args):
+                    out.append(",".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"]))] + [cell(r[k]) for k in ("ip", "cn", "net", "site", "what")]
+                                        + [str(r["hits"] or 0), "yes" if r["blocked"] else "no"]))
+            hive.store.audit(user, "attacks-csv", "%d rows" % (len(out) - 1), self._ip())
+            return self._send(200, "\r\n".join(out) + "\r\n", "text/csv; charset=utf-8",
+                              {"Content-Disposition": 'attachment; filename="hive-attacks-%s.csv"' % time.strftime("%Y-%m-%d", time.gmtime(now))})
 
         def blocks(self, now):
             """Every address blocked now. VMs that share a CrowdSec list the
@@ -1167,7 +1217,9 @@ def make_handler(hive):
                     for f in hst.get("findings") or []:
                         if isinstance(f, dict):
                             rows.append({"node": n["name"], "where": _s(f.get("where"), 40), "severity": _s(f.get("severity"), 10), "component": _s(f.get("component"), 120),
-                                         "title": "", "cve": _s(f.get("cve"), 40), "fix": _s(f.get("fix"), 60), "exploited": False})
+                                         "title": "", "cve": _s(f.get("cve"), 40), "fix": _s(f.get("fix"), 60), "exploited": False,
+                                         # why nobody can use it on that VM; empty: they may (WASP 10.82)
+                                         "na": _s(f["na"], 200) if isinstance(f.get("na"), str) else ""})
             return {"now": int(now), "sites": sites, "findings": rows}
 
         # The library, as the people see it.
@@ -1195,7 +1247,7 @@ def make_handler(hive):
                 return self._send(403, {"error": "only an administrator can change the library"})
             if what == "ticket":
                 return self._ticket(user, ip)
-            if not self._ticket_ok(user):
+            if not self._ticket_ok(user, upload=what == "upload"):
                 return self._send(403, {"error": "a fresh authenticator code is needed"})
             if what == "remove":
                 raw = self._body(4096)
@@ -1257,6 +1309,11 @@ def make_handler(hive):
                 if state == "bad":
                     raise library.Refused("the signature does not belong to this file, or was made with another key")
                 sha = library.sha256_file(tmp)
+                if self._files is not None:
+                    with hive.fails_lock:
+                        if sha not in self._files:
+                            raise library.Refused("it is not the file your browser named with the code")
+                        self._files.discard(sha)
                 os.replace(tmp, os.path.join(hive.libdir, sha + ".zip"))
             except (library.Refused, OSError) as e:
                 with contextlib.suppress(OSError):
@@ -1513,10 +1570,15 @@ def make_handler(hive):
 
         # ── Accounts (2.2) ───────────────────────────────────────────────
         def _ticket(self, user, ip):
-            """A fresh authenticator code buys one change."""
+            """A fresh authenticator code buys one change; or, for uploads, the files
+            whose SHA-256 are named with it, and no others (2.4)."""
             if hive.throttled(ip):
                 return self._send(429, {"error": "too many wrong codes; wait 15 minutes"})
-            code = str(self._json().get("totp", ""))
+            body = self._json()
+            code, files = str(body.get("totp", "")), body.get("files")
+            if files is not None and not (isinstance(files, list) and 0 < len(files) <= 20
+                                          and all(isinstance(f, str) and re.fullmatch("[0-9a-f]{64}", f) for f in files)):
+                return self._send(400, {"error": "from 1 to 20 files at a time"})
             with hive.store.lock, hive.store.conn() as c:
                 u = c.execute("SELECT * FROM users WHERE name=? AND disabled=0", (user,)).fetchone()
                 step = totp_verify(u["totp_secret"], code, u["totp_last_step"]) if u else None
@@ -1529,13 +1591,18 @@ def make_handler(hive):
             t = secrets.token_urlsafe(24)
             with hive.fails_lock:
                 hive.tickets = {k: v for k, v in hive.tickets.items() if v[1] > time.time()}
-                hive.tickets[t] = (user, time.time() + 600)
+                hive.tickets[t] = (user, time.time() + (3600 if files else 600), set(files) if files else None)
             return self._send(200, {"ticket": t})
 
-        def _ticket_ok(self, user):
+        def _ticket_ok(self, user, upload=False):
+            t = self.headers.get("X-Hive-Ticket", "")
             with hive.fails_lock:
-                tk = hive.tickets.pop(self.headers.get("X-Hive-Ticket", ""), None)
-            return bool(tk and tk[0] == user and tk[1] >= time.time())
+                tk = hive.tickets.get(t)
+                if tk and tk[2] is None:
+                    del hive.tickets[t]
+            ok = bool(tk and tk[0] == user and tk[1] >= time.time() and (tk[2] is None or upload))
+            self._files = tk[2] if ok else None
+            return ok
 
         def users(self, me, now):
             if self._role(me) != "admin":

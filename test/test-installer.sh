@@ -103,7 +103,7 @@ else echo "  [SKIP] BusyBox or minisign is not here"; fi
 # ── lib/07 notes ──
 _n=$(bash -c 'WASP_ROLE=hive HN=wasp-hive HIVE_NAME=hive.mgmt.lan ADMIN_USER=hiveadmin VM_IP=192.0.2.7 ALPINE_VER=3.22 WASP_VERSION=10.13
               eval "$(sed -n "/^_wasp_hive_notes() {/,/^}/p; /^_wasp_vm_notes() {/,/^}/p" "$1/lib/07-vm-create-and-start.sh")"; _wasp_vm_notes' _ "$REPO" 2>&1)
-printf '%s' "$_n" | grep -q '`ssh hiveadmin@192.0.2.7`' && printf '%s' "$_n" | grep -q '^WASP Hive' \
+printf '%s' "$_n" | grep -q '`ssh hiveadmin@192.0.2.7`' && printf '%s' "$_n" | grep -q '^## WASP Hive$' && ! printf '%s' "$_n" | grep -q '@@' && ! printf '%s' "$_n" | LC_ALL=C grep -q '[^ -~]' \
   && _p "the Proxmox notes describe the Hive, with commands shown and not run" || _f "notes" "$_n"
 
 # ── moved here from WASP's test-firewall-reload.sh (10.42 finding) ──

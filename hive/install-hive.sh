@@ -148,7 +148,9 @@ LINKCHECK_PER_HOUR=60
 # The attack map: where your servers are, as latitude,longitude,name. Without it
 # the map shows where attacks come from and draws no lines.  HOME=41.88,-87.63,Chicago
 HOME=
-ATTACK_DAYS=30
+# How long the attacks are kept here. CrowdSec itself forgets after days, and its
+# website after 500 a month.
+ATTACK_DAYS=365
 # Themes and plugins the WASP VMs may fetch (docs/HIVE.md, The library). With
 # your minisign public key here, the page also shows whether a signature is good.
 LIBRARY=1

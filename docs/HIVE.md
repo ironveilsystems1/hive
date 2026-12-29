@@ -262,6 +262,34 @@ user re-added. Neither loss exposes anything on the fleet.
 
 ---
 
+
+## How long attacks are kept (2.4)
+
+The Hive stores each attack itself, for `ATTACK_DAYS` days: 365 on a new Hive. CrowdSec keeps
+its own only for some days, and its website receives 500 a month on the free plan. A Hive from
+before 2.4 has 30 in `/etc/wasp-hive/hive.conf`: change it, then `doas rc-service wasp-hive restart`.
+A hundred thousand attacks take about 25 MB. They hold visitors' addresses, which privacy law may
+count as personal data: keep them no longer than you use them.
+
+To bring in what CrowdSec still has from before a VM joined, on that VM:
+`doas wasp-hive-report.sh history`. Run twice, it counts nothing twice.
+
+## Flaws marked "not affected" (2.4)
+
+A scanner lists what is in an image, not what runs. WASP 10.82 marks a flaw "not affected" when the
+program that carries it cannot be used by anybody on that VM. Three are known today:
+
+| Program | Why | What the VM checks, every day |
+|---|---|---|
+| `gosu` in MariaDB's image | Runs once, when the database starts, on a fixed command | It is not running, and gives nobody more rights |
+| CrowdSec's notification add-ons | CrowdSec starts one only if a profile asks for it | No profile does, in the file CrowdSec really reads; none is running |
+| `yq` in CrowdSec's image | Reads CrowdSec's own settings when it starts | As for `gosu` |
+
+If a check fails or cannot run, there is no label. The same flaw in a program that does run, in
+CrowdSec itself for example, is not marked. Nobody can mark a flaw by hand, here or on the VM: the
+rules are in WASP's signed `wasp-host-scan.sh`. A VM that is broken into can report anything, this
+included.
+
 ## What a VM reports
 
 Nothing in the report is measured at send time except health and CrowdSec.
@@ -416,6 +444,11 @@ trust the Hive:
 | signed | the signature is good for the key you gave that VM |
 | not signed | you type its SHA-256, read on the computer you uploaded it from |
 
+The page shows each file's SHA-256 (2.4), but a Hive that was broken into could show any number.
+On your own computer: `Get-FileHash FILE.zip` (Windows PowerShell), `shasum -a 256 FILE.zip` (Mac),
+`sha256sum FILE.zip` (Linux). Few vendors publish it. Signing a file you did not write is fine: it
+says this is the file you got from the vendor.
+
 Sign once per file, on your own computer. The secret key never goes to the Hive:
 
 ```sh
@@ -429,8 +462,8 @@ was offered under, and one its malware rules match. It keeps what it replaces an
 back if the site stops answering.
 
 What the Hive checks is for the person uploading: one theme or plugin, no path that leads
-outside it, no links, and a note on code that deserves a look. An upload or a removal needs
-a new authenticator code, even for somebody signed in. `hive-admin audit` lists them all.
+outside it, no links, and a note on code that deserves a look. A removal needs a new
+authenticator code, even for somebody signed in; so does each batch of up to 20 uploads. `hive-admin audit` lists them all.
 
 ## Wazuh (optional)
 

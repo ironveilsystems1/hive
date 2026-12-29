@@ -3,6 +3,29 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.4 — Flaws nobody can use
+
+- **The Flaws page tells the flaws that matter from the ones nobody can use on that VM.** A
+  flaw in a program that is never started, or that nothing from outside reaches, is marked
+  "not affected", with the reason, folded under the site and counted apart. It is never left
+  out. The VM checks the reason itself at every daily scan (WASP 10.82); if it no longer
+  holds, the flaw counts again. [How](docs/HIVE.md#flaws-marked-not-affected-24)
+- **Attacks are kept for a year** (`ATTACK_DAYS`, it was 30), whatever CrowdSec still has: it
+  forgets after days, and its website shows 500 a month. The Attacks page goes back 90 days and a
+  year. **An upgraded Hive keeps the number in its `hive.conf`**: change it there.
+- **New: the attack log.** Every attack under the map, one by one: search it by address, country,
+  network, site or scenario, or download it as CSV. `wasp-hive-report.sh history` on a VM (WASP
+  10.82) sends what its CrowdSec still has from before it joined.
+- **The library takes several files at once.** It kept only the last one you chose. One
+  authenticator code now covers the list, and only the files in it; one that is refused does not
+  stop the others.
+- **Each file's SHA-256 is shown**, worked out by your browser before the upload and kept in the
+  list, with how to read it on Windows, Mac and Linux, and why the one from your own computer counts.
+- **The Hive looks like IronVeil**: the seal's charcoal and bronze, the shield in the bar and the
+  tab, the seal at the sign-in. On a phone the menu scrolls instead of being cut off.
+- **The VM's notes in Proxmox** open the dashboard, the manual and the changes, and show the few
+  commands a day needs.
+
 ## 2.3 — A signed release installs on Alpine
 
 - **Fixed: `install-hive.sh` refused every signed release.** It used an option of `sha256sum`

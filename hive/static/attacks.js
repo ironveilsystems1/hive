@@ -60,7 +60,7 @@
       var rad = Math.max(0.7, M.step * S * 0.31);
       DOTS.forEach(function (d) {
         var n = heat[d[2]] || 0, k = n ? 0.25 + 0.75 * Math.log(1 + n) / Math.log(1 + hmax) : 0;
-        lg.fillStyle = d[2] === over ? "rgba(255,255,255,.85)" : k ? "rgba(" + Math.round(110 + 116 * k) + "," + Math.round(118 + 44 * k) + "," + Math.round(128 - 66 * k) + "," + (0.3 + 0.36 * k) + ")" : "rgba(96,112,132,.3)";
+        lg.fillStyle = d[2] === over ? "rgba(255,255,255,.85)" : k ? "rgba(" + Math.round(118 + 108 * k) + "," + Math.round(112 + 50 * k) + "," + Math.round(100 - 38 * k) + "," + (0.3 + 0.36 * k) + ")" : "rgba(128,121,108,.3)";
         lg.beginPath(); lg.arc(X(d[0]), Y(d[1]), rad, 0, TAU); lg.fill();
       });
     }
@@ -127,8 +127,8 @@
       g.globalCompositeOperation = "source-over";
       if (home) {
         var hx = X(home[0]), hy = Y(home[1]), b = 0.5 + 0.5 * Math.sin(now / 700);
-        g.fillStyle = "rgba(245,179,1," + (0.14 + 0.1 * b) + ")"; hex(hx, hy, 11 + 2 * b); g.fill();
-        g.fillStyle = "#f5b301"; hex(hx, hy, 5); g.fill();
+        g.fillStyle = "rgba(186,117,23," + (0.14 + 0.1 * b) + ")"; hex(hx, hy, 11 + 2 * b); g.fill();
+        g.fillStyle = "#dd9c3f"; hex(hx, hy, 5); g.fill();
         if (opt.home.name) { g.font = "600 11px system-ui, sans-serif"; g.fillStyle = "rgba(0,0,0,.7)"; g.fillText(opt.home.name, hx + 13, hy + 5); g.fillStyle = "#f5e3b0"; g.fillText(opt.home.name, hx + 12, hy + 4); }
       }
     }

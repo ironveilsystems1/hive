@@ -64,33 +64,60 @@ msg_info "Creating VM ${VMID} (${HN})…"
 # afterwards where nothing can be interpreted.
 _wasp_hive_notes() {
   # Quoted heredoc, values substituted after: the backticks are Markdown for
-  # the Proxmox notes panel and must never run.
+  # the Proxmox notes panel and must never run. Plain ASCII and short rows: the
+  # panel is narrow, and showed dashes as "???".
   cat <<'NOTES' | sed \
     -e "s|@@BUILD@@|${WASP_VERSION:-unknown}|g" \
     -e "s|@@ALPINE@@|${ALPINE_VER}|g" \
     -e "s|@@DATE@@|$(date '+%Y-%m-%d')|g" \
     -e "s|@@NAME@@|${HIVE_NAME:-$HN}|g" \
+    -e "s|@@VMID@@|${VMID:-vmid}|g" \
     -e "s|@@ADMIN@@|${ADMIN_USER:-hiveadmin}|g" \
     -e "s|@@IP@@|${VM_IP:-vm-ip}|g"
-WASP Hive — fleet console
+## WASP Hive
+
+IronVeil Systems - WASP
+One console for every WASP site
+
 **Build** @@BUILD@@
-**Alpine** @@ALPINE@@ (built from Alpine's packages; record in /etc/wp-install/base-image.txt)
+**Alpine** @@ALPINE@@
 **Installed** @@DATE@@
----
-**Dashboard**
-https://@@NAME@@/  (or https://@@IP@@/)
-**SSH**
-`ssh @@ADMIN@@@@@IP@@`
----
-1. `doas hive-admin user-add <name>`
-2. `doas hive-admin enroll <vm> --client "<client>"`
-   and run the printed line on that VM
-3. `doas hive-admin pin` — compare with the
-   browser's certificate before trusting it
----
-Read-only. It holds no credential for any VM.
-First-boot log: /var/log/wasp-hive-install.log
-See docs/HIVE.md
+
+| Open | |
+|:--|:--|
+| Dashboard | [@@NAME@@](https://@@NAME@@/) |
+| By address | [@@IP@@](https://@@IP@@/) |
+| Help | [Manual](https://github.com/ironveilsystems1/hive/blob/main/docs/HIVE.md) |
+| Releases | [What changed](https://github.com/ironveilsystems1/hive/blob/main/CHANGELOG.md) |
+
+| Access | |
+|:--|:--|
+| SSH | `ssh @@ADMIN@@@@@IP@@` |
+| Console | `qm terminal @@VMID@@` |
+
+It reads what the sites send. It cannot sign in to any of them.
+
+#### Every day
+
+Each with `doas`:
+
+| To | Command |
+|:--|:--|
+| Add a person | `hive-admin user-add <name>` |
+| Add a site | `hive-admin enroll <vm> --client "<client>"` |
+| Check the certificate | `hive-admin pin` |
+| Restart it | `rc-service wasp-hive restart` |
+
+Adding a site prints one line: run it on that site's VM.
+
+| Where | |
+|:--|:--|
+| Settings | `/etc/wasp-hive/hive.conf` |
+| Data | `/var/lib/wasp-hive` |
+| First-boot log | `/var/log/wasp-hive-install.log` |
+
+#### Your own notes
+
 NOTES
 }
 

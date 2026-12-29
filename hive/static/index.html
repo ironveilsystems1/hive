@@ -15,8 +15,8 @@
 <body>
 <header class="top">
   <a class="brand" href="#/">
-    <svg viewBox="0 0 32 32" class="logo" aria-hidden="true"><path d="M16 2 28 9v14L16 30 4 23V9z" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M16 9l6 3.5v7L16 23l-6-3.5v-7z" fill="currentColor"/></svg>
-    <span>WASP Hive</span>
+    <svg viewBox="14 10 92 102" class="logo" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M14 10 H106 V72 L60 112 L14 72 Z M25 26 H33 V78 H25 Z M39 26 H53 V78 H39 Z M59 26 H65 V78 H59 Z M71 26 H82 V78 H71 Z M88 26 H95 V78 H88 Z"/><path class="bar" d="M39 26h14v52H39z"/></svg>
+    <span><small>IRONVEIL</small>WASP Hive</span>
   </a>
   <nav id="nav" hidden>
     <a href="#/" data-nav="fleet">Fleet</a>
@@ -38,7 +38,8 @@
 <main id="app" aria-live="polite"></main>
 
 <template id="login-tpl">
-  <section class="login">
+  <section class="login"><div class="login-wrap">
+    <img class="seal" src="/seal.svg" alt="IronVeil Systems, WASP" width="190" height="190">
     <form id="login-form" class="panel login-panel" autocomplete="on">
       <h1>Sign in</h1>
       <p class="muted">Fleet console. Every sign-in needs a password and an authenticator code.</p>
@@ -49,7 +50,7 @@
       <p id="login-error" class="error" role="alert"></p>
       <button class="btn ghost" type="button" id="have-code">I have a setup code</button>
     </form>
-  </section>
+  </div></section>
 </template>
 
 <footer class="foot muted">

@@ -371,6 +371,42 @@ class Http(unittest.TestCase):
         self.ingest({"schema": 1, "sent_at": int(time.time()), "crowdsec": {"attacks_state": "failed", "lapi_ok": True}})
         self.assertEqual(get(), [["n1", "failed"]])
 
+    def test_flaws_nobody_can_use_keep_their_reason(self):
+        ck = self.cookie(self.login()[0])
+        time.sleep(1.1)
+        f = {"where": "mariadb", "severity": "HIGH", "cve": "CVE-2026-20003", "component": "stdlib 1", "fix": "2"}
+        self.ingest({"schema": 1, "sent_at": int(time.time()), "host": {"at": 1, "findings": [f, dict(f, na="never started" + "x" * 500), dict(f, na=["x"])]}})
+        got = [x["na"] for x in json.loads(self.req("GET", "/api/v1/vulns", headers=ck)[1])["findings"]]
+        self.assertEqual(got[0], "", "an older WASP sends no reason: the flaw counts")
+        self.assertTrue(got[1].startswith("never started") and len(got[1]) <= 201)
+        self.assertEqual(got[2] or "", "", "not a text: the flaw counts")
+
+    def test_attack_log(self):
+        now = int(time.time())
+        one = lambda i, **k: dict({"at": now - 60 * i, "ip": "198.51.100.%d" % (i % 250), "cn": "NL", "net": "Example Net", "what": "crowdsecurity/http-probing", "site": "a.example", "hits": 3, "blocked": True}, **k)
+        old = one(1, at=now - 200 * 86400, ip="203.0.113.200", site="old.example")
+        with self.hive.store.conn() as c:
+            c.execute("DELETE FROM attacks")
+            hs.store_attacks(c, "n1", {"attacks": [one(i) for i in range(150)] + [old, one(3, net='=HYPERLINK("x")', site="b.example")]}, now)
+        self.assertEqual(self.req("GET", "/api/v1/attacks/log")[0].status, 401)
+        self.assertEqual(self.req("GET", "/api/v1/attacks.csv")[0].status, 401)
+        ck = self.cookie(self.login()[0])
+        get = lambda x: json.loads(self.req("GET", "/api/v1/attacks/log?" + x, headers=ck)[1])
+        a = get("hours=24")
+        self.assertEqual((a["total"], len(a["rows"]), bool(a["next"])), (151, 100, True))
+        b = get("hours=24&before=" + a["next"])
+        self.assertEqual((len(b["rows"]), b["next"]), (51, ""))
+        self.assertEqual(len({json.dumps(r) for r in a["rows"] + b["rows"]}), 151, "no row twice or lost between pages")
+        self.assertEqual(get("hours=8760&q=203.0.113.200")["total"], 1, "older than CrowdSec keeps")
+        self.assertEqual([get("hours=8760&q=" + x)["total"] for x in ("probing+old", "%25", "_", "%27+OR+1%3D1", "%5C")], [1, 0, 0, 0, 0], "every word; no wildcard or quote gets through")
+        self.assertEqual(get("hours=24&site=b.example")["total"], 1)
+        r, body = self.req("GET", "/api/v1/attacks.csv?hours=8760", headers=ck)
+        self.assertEqual(len(body.decode().strip().split("\r\n")), 153)
+        self.assertIn(b"\"'=HYPERLINK(\"\"x\"\")\"", body, "a cell that is a formula is text")
+        self.assertIn("attachment", r.getheader("Content-Disposition"))
+        k = json.loads(self.req("GET", "/api/v1/attacks?hours=8760", headers=ck)[1])["kept"]
+        self.assertEqual((k["days"], k["since"]), (365, now - 200 * 86400))
+
     def test_setup_is_throttled(self):
         self.hive.fails.clear()
         for _ in range(5):

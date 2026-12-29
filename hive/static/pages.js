@@ -8,7 +8,7 @@ window.HIVE_PAGES = function (k) {
   try { names = new Intl.DisplayNames(["en"], { type: "region" }); } catch (e) { /* codes then */ }
   function country(c) { if (!c) return "Unknown"; try { return (names && names.of(c)) || c; } catch (e) { return c; } }
   function num(n) { return Number(n || 0).toLocaleString("en-US"); }
-  function clock(t) { var d = new Date(t * 1000); return d.toLocaleDateString([], { weekday: "short" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }); }
+  function clock(t) { var d = new Date(t * 1000); return d.toLocaleDateString([], hours > 168 ? { month: "short", day: "2-digit" } : { weekday: "short" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }); }
   function short(w) { return String(w || "").replace(/^crowdsecurity\//, ""); }
   function left(s) { s = Math.max(0, s); return s > 86400 * 2 ? Math.round(s / 86400) + " d" : s > 5400 ? Math.round(s / 3600) + " h" : Math.max(1, Math.round(s / 60)) + " min"; }
   function kpi(v, l, cls) { return h("div", { class: "kpi " + (cls || "") }, h("div", { class: "v", text: typeof v === "number" ? num(v) : v }), h("div", { class: "l", text: l })); }
@@ -26,6 +26,34 @@ window.HIVE_PAGES = function (k) {
         b, h("span", { class: "name", title: label(r[0]), text: label(r[0]) }), h("span", { class: "n", text: num(r[1]) })));
     });
     return el;
+  }
+
+  // ── The attack log: one by one, as far back as the Hive has them ────────────
+  var lq = "";
+  function logPanel(kept) {
+    var body = h("tbody"), more = h("button", { type: "button", class: "btn ghost gap", text: "Older", hidden: true }), head = h("h2", { text: "Attack log" }), next = "", ask = 0, t = null;
+    var q = h("input", { type: "search", placeholder: "Address, country code, network, site or scenario", value: lq, "aria-label": "Search the log" }), csv = h("a", { class: "btn ghost", text: "Download as CSV", download: "" });
+    function arg() { return "hours=" + hours + "&site=" + encodeURIComponent(site) + "&q=" + encodeURIComponent(lq); }
+    function load(older) {
+      var mine = ++ask; more.disabled = true; csv.setAttribute("href", "/api/v1/attacks.csv?" + arg());
+      api("/api/v1/attacks/log?" + arg() + (older ? "&before=" + next : "")).then(function (d) {
+        if (mine !== ask) return;
+        if (!older) k.clear(body);
+        head.textContent = "Attack log: " + num(d.total);
+        d.rows.forEach(function (a) {
+          body.appendChild(h("tr", null, h("td", { class: "mono", text: new Date(a[0] * 1000).toLocaleString([], { year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) }), h("td", { class: "mono", text: a[1] }),
+            h("td", { text: country(a[2]) }), h("td", { text: a[3] }), h("td", { text: a[4] }), h("td", { text: short(a[5]) }), h("td", { class: "mono", text: num(a[6]) }), h("td", a[7] ? { class: "good", text: "blocked" } : { class: "muted", text: "seen" })));
+        });
+        if (!body.firstChild) body.appendChild(h("tr", null, h("td", { class: "muted", colspan: "8", text: "Nothing in this time." })));
+        next = d.next; more.hidden = !next; more.disabled = false;
+      }).catch(function () { more.disabled = false; });
+    }
+    q.addEventListener("input", function () { lq = q.value; clearTimeout(t); t = setTimeout(function () { load(false); }, 250); });
+    more.addEventListener("click", function () { load(true); });
+    load(false);
+    return h("section", { class: "panel gap" }, h("div", { class: "page-head" }, head, h("div", { class: "toolbar tight" }, q, csv)),
+      h("div", { class: "tbl-wrap" }, h("table", { class: "log" }, h("thead", null, h("tr", null, ["Time", "Address", "Country", "Network", "Site", "What", "Events", ""].map(function (x) { return h("th", { text: x }); }))), body)), more,
+      kept ? h("p", { class: "note", text: (kept.since ? "The oldest one here is from " + new Date(kept.since * 1000).toLocaleDateString([], { year: "numeric", month: "long", day: "numeric" }) + ". " : "") + "The Hive keeps attacks for " + num(kept.days) + " days, whatever CrowdSec or its website still has." }) : null);
   }
 
   // ── Attacks and blocks ─────────────────────────────────────────────────────
@@ -91,7 +119,7 @@ window.HIVE_PAGES = function (k) {
 
       k.show([
         h("div", { class: "page-head" }, h("h1", { text: "Attacks" }), h("div", { class: "toolbar tight" },
-          seg([[1, "1 hour"], [24, "24 hours"], [168, "7 days"], [720, "30 days"]], hours, "Period", function (v) { hours = v; k.route(); }),
+          seg([[1, "1 hour"], [24, "24 hours"], [168, "7 days"], [720, "30 days"], [2160, "90 days"], [8760, "1 year"]], hours, "Period", function (v) { hours = v; k.route(); }),
           site ? h("button", { type: "button", class: "btn ghost", text: "Only " + site + "  ✕", onclick: function () { site = ""; k.route(); } }) : null,
           h("button", { type: "button", class: "btn ghost", text: "Full screen", onclick: function () { if (document.fullscreenElement) document.exitFullscreen(); else if (wall.requestFullscreen) wall.requestFullscreen(); } }))),
         wall,
@@ -102,10 +130,13 @@ window.HIVE_PAGES = function (k) {
           k.panel("What they tried", "span-3", bars(d.kinds.slice(0, 10), short)),
           k.panel("On which site", "span-3", bars(d.sites.slice(0, 10), function (s) { return s || "no site named"; }, function (s) { if (s) { site = site === s ? "" : s; k.route(); } }, site)),
           k.panel("Through which network", "span-3", bars(d.networks.slice(0, 10), function (s) { return s || "Unknown"; }))),
+        logPanel(d.kept),
         h("section", { class: "panel gap" }, h("div", { class: "page-head" }, h("h2", { text: "Blocked now: " + num(bl.total) }), q), tb,
           h("p", { class: "note", text: "What your own CrowdSec blocks. The community list it also uses is not shown: tens of thousands of addresses that have not attacked you." }))
       ]);
       map.start(); map.set(parse(d.events), from, now, site ? [] : d.countries);
+      // Only the newest are replayed: start where they do, not in the empty time before.
+      if (d.total.attacks > d.events.length && d.events.length) map.seek((d.events[d.events.length - 1][0] - from) / (now - from));
       if (window.ResizeObserver) new ResizeObserver(function () { /* the next frame measures */ }).observe(canvas);
       var poll = setInterval(function () {
         if (document.hidden) return;
@@ -122,20 +153,21 @@ window.HIVE_PAGES = function (k) {
   function vulns() {
     api("/api/v1/vulns").then(function (d) {
       k.chrome(true, null);
-      var box = h("div"), S = {}, c = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }, ex = 0;
+      var box = h("div"), S = {}, c = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }, ex = 0, na = 0;
       d.sites.forEach(function (s) { S[s.node] = s; });
-      d.findings.forEach(function (f) { c[f.severity] = (c[f.severity] || 0) + 1; if (f.exploited) ex++; });
+      d.findings.forEach(function (f) { if (f.na) { na++; return; } c[f.severity] = (c[f.severity] || 0) + 1; if (f.exploited) ex++; });
       var q = h("input", { type: "search", placeholder: "CVE, plugin or site", value: sq, "aria-label": "Filter" });
       function nm(n) { return (S[n] && S[n].domain) || n; }
       function draw() {
         k.clear(box);
         var f = sq.toLowerCase(), rows = d.findings.filter(function (x) {
-          return (sev === "all" || (sev === "ch" ? RANK[x.severity] < 2 : x.exploited)) && (!f || (x.cve + " " + x.component + " " + x.title + " " + nm(x.node) + " " + x.node).toLowerCase().indexOf(f) >= 0);
-        }).sort(function (a, b) { return (b.exploited - a.exploited) || (RANK[a.severity] - RANK[b.severity]) || a.component.localeCompare(b.component); });
-        function line(x) { return [k.sevSpan(x.severity), cve(x.cve), h("div", null, h("b", { text: x.component }), x.exploited ? h("span", { class: "tag bad", text: "used in attacks now" }) : null, x.title ? h("div", { class: "note", text: x.title }) : null)]; }
+          return (sev === "all" || (sev === "na" ? x.na : !x.na && (sev === "ch" ? RANK[x.severity] < 2 : x.exploited))) && (!f || (x.cve + " " + x.component + " " + x.title + " " + nm(x.node) + " " + x.node).toLowerCase().indexOf(f) >= 0);
+        }).sort(function (a, b) { return (!!a.na - !!b.na) || (b.exploited - a.exploited) || (RANK[a.severity] - RANK[b.severity]) || a.component.localeCompare(b.component); });
+        // A flaw nobody can use on that VM keeps its place in the list, last, with the reason.
+        function line(x, told) { return [x.na ? h("span", { class: "muted", text: x.severity.toLowerCase() }) : k.sevSpan(x.severity), cve(x.cve), h("div", null, h("b", { text: x.component }), x.exploited ? h("span", { class: "tag bad", text: "used in attacks now" }) : null, x.na && !told ? h("span", { class: "tag ok", text: "not affected" }) : null, x.title || (x.na && !told) ? h("div", { class: "note", text: x.na || x.title }) : null)]; }
         function fix(x) { return x.fix ? h("span", { class: "good mono", text: x.fix }) : h("span", { class: "muted", text: x.where === "WordPress" ? "not named" : "none yet" }); }
         if (by === "cve") {
-          var g = {}; rows.forEach(function (x) { var key = (x.cve || x.title) + "|" + x.component.replace(/ [\d.r-]+$/, ""); (g[key] = g[key] || { x: x, on: {} }).on[x.node] = 1; });
+          var g = {}; rows.forEach(function (x) { var key = (x.na ? "~" : "") + (x.cve || x.title) + "|" + x.component.replace(/ [\d.r-]+$/, ""); (g[key] = g[key] || { x: x, on: {} }).on[x.node] = 1; });
           box.appendChild(h("div", { class: "panel" }, table(["Severity", "CVE", "In", "Fixed in", "Sites"], Object.keys(g).map(function (key) {
             return line(g[key].x).concat([fix(g[key].x), h("div", { class: "tags" }, Object.keys(g[key].on).map(function (n) { return h("a", { class: "tag", href: "#/node/" + encodeURIComponent(n), text: nm(n) }); }))]);
           }), "No known flaw matches.")));
@@ -148,12 +180,19 @@ window.HIVE_PAGES = function (k) {
           var old = !s.at || d.now - s.at > 48 * 3600;
           if (!mine.length && !old && s.result === "complete" && s.host_at) { clean.push(s); return; }
           var wp = mine.filter(function (x) { return x.where === "WordPress"; }), srv = mine.filter(function (x) { return x.where !== "WordPress"; });
+          var hot = srv.filter(function (x) { return !x.na; }), off = {};
+          srv.forEach(function (x) { if (x.na) (off[x.na] = off[x.na] || []).push(x); });
+          function part(l, none) { return table(["Severity", "CVE", "In", "Fixed in", "Part"], l.map(function (x) { return line(x, true).concat([fix(x), h("span", { class: "muted", text: x.where })]); }), none); }
           box.appendChild(h("section", { class: "panel gap" },
             h("div", { class: "page-head" }, h("h1", null, h("a", { href: "#/node/" + encodeURIComponent(s.node), text: s.domain || s.node })),
               h("span", { class: old || s.result !== "complete" ? "bad" : "muted", text: s.at ? (s.result === "complete" ? "" : "scan " + s.result + ", ") + "scanned " + ago(s.at) : s.result === "never" ? "waiting for its first report" : "not scanned yet; the scan runs daily" })),
             h("h2", { text: "WordPress, plugins and themes" }), table(["Severity", "CVE", "In", "Fixed in"], wp.map(function (x) { return line(x).concat([fix(x)]); }), "No known flaw in what is installed."),
             h("h2", { class: "sub", text: "The server under it" + (s.host_at ? ", scanned " + ago(s.host_at) : "") }),
-            table(["Severity", "CVE", "In", "Fixed in", "Part"], srv.map(function (x) { return line(x).concat([fix(x), h("span", { class: "muted", text: x.where })]); }), s.host_at ? "No high or critical flaw with a fix." : "Not reported (WASP 10.80 and later).")));
+            srv.length && !hot.length ? (sev === "na" ? null : h("p", { class: "muted", text: "No high or critical flaw that anybody could use." })) :
+              part(hot, s.host_at ? "No high or critical flaw with a fix." : "Not reported (WASP 10.80 and later)."),
+            Object.keys(off).map(function (w) {
+              return h("details", sev === "na" ? { class: "off", open: "" } : { class: "off" }, h("summary", null, h("span", { class: "tag ok", text: "not affected" }), num(off[w].length) + (off[w].length === 1 ? " flaw in " : " flaws in ") + off[w][0].where, h("div", { class: "note", text: w })), part(off[w]));
+            })));
         });
         if (clean.length) box.appendChild(k.panel("Nothing known on these", "gap", h("div", { class: "tags" }, clean.map(function (s) {
           return h("a", { class: "tag big-tag", href: "#/node/" + encodeURIComponent(s.node) }, h("span", { class: "good", text: "✓ " }), (s.domain || s.node) + "  ", h("span", { class: "muted", text: ago(s.at) }));
@@ -163,9 +202,10 @@ window.HIVE_PAGES = function (k) {
       q.addEventListener("input", function () { sq = q.value; draw(); });
       draw();
       k.show([h("div", { class: "page-head" }, h("h1", { text: "Known flaws" })),
-        h("div", { class: "kpis" }, kpi(ex, "Used in attacks now", ex ? "critical" : "zero"), kpi(c.CRITICAL, "Critical", c.CRITICAL ? "critical" : "zero"), kpi(c.HIGH, "High", c.HIGH ? "warning" : "zero"), kpi((c.MEDIUM || 0) + (c.LOW || 0), "Medium and low", ""), kpi(d.sites.length, "Sites", "")),
+        h("div", { class: "kpis" }, kpi(ex, "Used in attacks now", ex ? "critical" : "zero"), kpi(c.CRITICAL, "Critical", c.CRITICAL ? "critical" : "zero"), kpi(c.HIGH, "High", c.HIGH ? "warning" : "zero"), kpi((c.MEDIUM || 0) + (c.LOW || 0), "Medium and low", ""), kpi(na, "Not affected", ""), kpi(d.sites.length, "Sites", "")),
+        na ? h("p", { class: "note", text: "Not affected: the program with the flaw is there, but nothing can reach it on that VM. Each VM checks its own reason at every daily scan; if it no longer holds, the flaw counts again." }) : null,
         h("div", { class: "toolbar" }, q, seg([["site", "By site"], ["cve", "By flaw"]], by, "Group", function (v) { by = v; vulns(); }),
-          seg([["all", "All"], ["ch", "Critical and high"], ["ex", "Used in attacks"]], sev, "Severity", function (v) { sev = v; vulns(); })), box]);
+          seg([["all", "All"], ["ch", "Critical and high"], ["ex", "Used in attacks"], ["na", "Not affected"]], sev, "Severity", function (v) { sev = v; vulns(); })), box]);
       k.schedule(function () { if (document.activeElement !== q) vulns(); });
     }).catch(k.fail);
   }
@@ -212,46 +252,86 @@ window.HIVE_PAGES = function (k) {
     api("/api/v1/library").then(function (d) {
       k.chrome(true, null);
       if (!d.enabled) return k.show([h("h1", { text: "Library" }), h("p", { class: "muted", text: "Switched off on this Hive (LIBRARY=0 in hive.conf)." })]);
-      var admin = k.me().role === "admin", file = null, sigF = null, msg = h("p", { class: said && said.bad ? "error" : "good", role: "status", text: said ? said.text : "" }), notes = h("ul", { class: "notes" });
+      var admin = k.me().role === "admin", queue = [], sigs = {}, busy = false, msg = h("p", { class: said && said.bad ? "error" : "good", role: "status", text: said ? said.text : "" }), notes = h("ul", { class: "notes" });
       if (said && said.notes) said.notes.forEach(function (n) { notes.appendChild(h("li", { text: n })); });
       var pick = h("input", { type: "file", multiple: true, accept: ".zip,.minisig", class: "sr", id: "lib-file" }), what = h("div", { class: "drop-what" });
       var code = h("input", { inputmode: "numeric", maxlength: "6", autocomplete: "one-time-code", placeholder: "000000", "aria-label": "Authenticator code", class: "code" }), go = h("button", { class: "btn", type: "submit", text: "Upload" }), bar = h("i");
       var all = h("input", { type: "checkbox", checked: true }), boxes = d.nodes.map(function (n) { return h("input", { type: "checkbox", value: n, disabled: true }); });
       all.addEventListener("change", function () { boxes.forEach(function (b) { b.disabled = all.checked; }); });
+      var qbox = h("ul", { class: "queue" });
+      function hex(buf) { return Array.prototype.map.call(new Uint8Array(buf), function (b) { return ("0" + b.toString(16)).slice(-2); }).join(""); }
+      function sigOf(f) { return sigs[f.name.toLowerCase() + ".minisig"]; }
       function chosen(list) {
-        Array.prototype.forEach.call(list, function (f) { if (/\.minisig$/i.test(f.name)) sigF = f; else if (/\.zip$/i.test(f.name)) file = f; });
-        k.clear(what);
-        what.appendChild(h("b", { text: file ? file.name : "Drop a theme or plugin zip here" }));
-        what.appendChild(h("span", { class: "muted", text: file ? (file.size / 1048576).toFixed(1) + " MB, " + (sigF ? "with " + sigF.name : "no signature") : "and its .minisig, if you signed it. Or click to choose." }));
+        Array.prototype.forEach.call(list, function (f) {
+          if (/\.minisig$/i.test(f.name)) sigs[f.name.toLowerCase()] = f;
+          else if (/\.zip$/i.test(f.name) && !queue.some(function (q) { return q.f.name === f.name && q.f.size === f.size; })) queue.push({ f: f, sha: "", say: "", cls: "muted" });
+        });
+        queue.forEach(function (q) {
+          if (q.sha || q.asked) return;
+          q.asked = true;
+          // Worked out here, from the file on this computer, before anything is sent.
+          q.f.arrayBuffer().then(function (b) { return crypto.subtle.digest("SHA-256", b); }).then(function (d) { q.sha = hex(d); drawQ(); }).catch(function () { q.say = "This browser could not read it."; q.cls = "bad"; q.dead = true; drawQ(); });
+        });
+        drawQ();
+      }
+      function shaLine(v) {
+        return h("div", { class: "sha" }, h("code", { text: v }), h("button", { type: "button", class: "btn ghost", text: "Copy", onclick: function (e) { var b = e.target; navigator.clipboard.writeText(v).then(function () { b.textContent = "Copied"; setTimeout(function () { b.textContent = "Copy"; }, 1500); }); } }));
+      }
+      function drawQ() {
+        k.clear(what); k.clear(qbox);
+        what.appendChild(h("b", { text: queue.length ? "Drop more, or click to add" : "Drop theme and plugin zips here" }));
+        what.appendChild(h("span", { class: "muted", text: "Several at once is fine, with their .minisig files if you signed them." }));
+        queue.forEach(function (q, i) {
+          qbox.appendChild(h("li", null, h("div", { class: "q-top" }, h("b", { text: q.f.name }), h("span", { class: "muted", text: (q.f.size / 1048576).toFixed(1) + " MB, " + (sigOf(q.f) ? "with its signature" : "not signed") }),
+            busy || q.done ? null : h("button", { type: "button", class: "btn ghost", "aria-label": "Take " + q.f.name + " off the list", text: "✕", onclick: function () { queue.splice(i, 1); drawQ(); } })),
+            q.sha ? shaLine(q.sha) : q.dead ? null : h("div", { class: "muted", text: "Working out its SHA-256…" }), q.say ? h("div", { class: q.cls, text: q.say }) : null));
+        });
+        var n = queue.filter(function (q) { return !q.done; }).length;
+        go.textContent = n > 1 ? "Upload " + n + " files" : "Upload"; go.disabled = busy;
       }
       chosen([]);
       var drop = h("label", { class: "drop", "for": "lib-file" }, what, pick);
-      pick.addEventListener("change", function () { chosen(pick.files); });
+      pick.addEventListener("change", function () { chosen(pick.files); pick.value = ""; });
       ["dragover", "dragleave", "drop"].forEach(function (n) { drop.addEventListener(n, function (e) { e.preventDefault(); drop.classList.toggle("over", n === "dragover"); if (n === "drop") chosen(e.dataTransfer.files); }); });
-      function bad(t) { msg.className = "error"; msg.textContent = t; go.disabled = false; bar.style.width = "0"; }
-      function ticket() { return api("/api/v1/library/ticket", { method: "POST", body: { totp: code.value.trim() } }).then(function (j) { code.value = ""; return j.ticket; }); }
-      function send(tk, sig) {
-        var x = new XMLHttpRequest(), list = all.checked ? [] : boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
-        x.open("POST", "/api/v1/library/upload"); x.setRequestHeader("X-Hive-Ticket", tk); x.setRequestHeader("X-Hive-Nodes", JSON.stringify(list)); x.setRequestHeader("Content-Type", "application/octet-stream");
-        if (sig) x.setRequestHeader("X-Hive-Signature", btoa(unescape(encodeURIComponent(sig))));
-        x.upload.onprogress = function (e) { bar.style.width = (100 * e.loaded / e.total) + "%"; };
-        x.onerror = function () { bad("The upload did not get through."); };
-        x.onload = function () {
-          var j = {}; try { j = JSON.parse(x.responseText); } catch (e) { /* below */ }
-          if (x.status !== 200) return bad(j.error ? "Not accepted: " + j.error + "." : "Not accepted (" + x.status + ").");
-          libraryPage({ text: j.name + " " + j.version + " is in the library.", notes: j.notes_total ? ["Worth a look before a site installs it:"].concat(j.notes) : [] });
-        };
-        x.send(file);
+      function bad(t) { msg.className = "error"; msg.textContent = t; busy = false; bar.style.width = "0"; drawQ(); }
+      function send(q, tk, sig) {
+        return new Promise(function (ok) {
+          var x = new XMLHttpRequest(), list = all.checked ? [] : boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
+          function end(good, t) { q.done = good; q.cls = good ? "good" : "bad"; q.say = t; drawQ(); ok(good); }
+          x.open("POST", "/api/v1/library/upload"); x.setRequestHeader("X-Hive-Ticket", tk); x.setRequestHeader("X-Hive-Nodes", JSON.stringify(list)); x.setRequestHeader("Content-Type", "application/octet-stream");
+          if (sig) x.setRequestHeader("X-Hive-Signature", btoa(unescape(encodeURIComponent(sig))));
+          x.upload.onprogress = function (e) { bar.style.width = (100 * e.loaded / e.total) + "%"; };
+          x.onerror = function () { end(false, "The upload did not get through."); };
+          x.onload = function () {
+            var j = {}; try { j = JSON.parse(x.responseText); } catch (e) { /* below */ }
+            if (x.status !== 200) return end(false, j.error ? "Not accepted: " + j.error + "." : "Not accepted (" + x.status + ").");
+            (j.notes || []).forEach(function (n) { notes.appendChild(h("li", { text: j.name + ": " + n })); });
+            end(true, j.name + " " + j.version + " is in the library.");
+          };
+          q.say = "Sending…"; q.cls = "muted"; drawQ(); x.send(q.f);
+        });
       }
       var form = h("form", { class: "panel up", onsubmit: function (e) {
         e.preventDefault(); msg.textContent = ""; k.clear(notes);
-        if (!file) return bad("Choose a zip first.");
-        if (file.size > d.max_mb * 1048576) return bad("Larger than " + d.max_mb + " MB, the limit here.");
+        var todo = queue.filter(function (q) { return !q.done && !q.dead; });
+        if (!todo.length) return bad("Choose a zip first.");
+        if (todo.length > 20) return bad("Up to 20 at a time.");
+        var big = todo.filter(function (q) { return q.f.size > d.max_mb * 1048576; })[0];
+        if (big) return bad(big.f.name + " is larger than " + d.max_mb + " MB, the limit here.");
+        if (todo.some(function (q) { return !q.sha; })) return bad("One moment: the SHA-256 is still being worked out.");
         if (!all.checked && !boxes.some(function (b) { return b.checked; })) return bad("Tick at least one site, or all sites.");
-        if (!/^\d{6}$/.test(code.value.trim())) return bad("The six digits from your authenticator app are needed for each upload.");
-        go.disabled = true;
-        (sigF ? sigF.text() : Promise.resolve("")).then(function (sig) { return ticket().then(function (t) { send(t, sig); }); }).catch(function (er) { bad(er.message); });
-      } }, h("h2", { text: "Add a theme or plugin" }), drop,
+        if (!/^\d{6}$/.test(code.value.trim())) return bad("The six digits from your authenticator app are needed. One code covers all the files in the list.");
+        busy = true; drawQ();
+        api("/api/v1/library/ticket", { method: "POST", body: { totp: code.value.trim(), files: todo.map(function (q) { return q.sha; }) } }).then(function (j) {
+          code.value = "";
+          // One after the other; one that is refused does not stop the rest.
+          return todo.reduce(function (p, q) { return p.then(function (n) { var sf = sigOf(q.f); return (sf ? sf.text() : Promise.resolve("")).then(function (sig) { return send(q, j.ticket, sig); }).then(function (good) { return n + (good ? 1 : 0); }); }); }, Promise.resolve(0));
+        }).then(function (n) {
+          var t = n + " of " + todo.length + (todo.length === 1 ? " file" : " files") + " added.";
+          if (n < todo.length) { bad(t + " What went wrong is under each file above; the others are safe."); return; }
+          libraryPage({ text: t, notes: Array.prototype.map.call(notes.children, function (l) { return l.textContent; }) });
+        }).catch(function (er) { bad(er.message.charAt(0).toUpperCase() + er.message.slice(1) + "."); });
+      } }, h("h2", { text: "Add themes and plugins" }), drop, qbox,
         h("fieldset", null, h("legend", { text: "Which sites may fetch it" }), h("label", { class: "ck" }, all, "All sites"), d.nodes.map(function (n, i) { return h("label", { class: "ck" }, boxes[i], n); })),
         h("div", { class: "row" }, h("label", { class: "code-l" }, "Authenticator code", code), go), h("div", { class: "prog" }, bar), msg, notes);
       function remove(p) {
@@ -265,14 +345,23 @@ window.HIVE_PAGES = function (k) {
         h("div", { class: "grid" },
           h("div", { class: admin ? "span-8" : "span-12" }, h("section", { class: "panel" }, h("h2", { text: "Kept here" }), table(["Name", "Version", "Kind", "Signature", "For", "Fetched by", ""], d.packages.map(function (p) {
             return [h("div", null, h("b", { text: p.name || p.slug }), h("div", { class: "note mono", title: p.sha256, text: p.slug + "  ·  " + (p.size / 1048576).toFixed(1) + " MB  ·  added " + ago(p.at) + " by " + p.by }),
-              p.notes.length ? h("details", { class: "note" }, h("summary", { class: "meh", text: p.notes.length === 1 ? "One thing to look at" : p.notes.length + " things to look at" }), p.notes.map(function (n) { return h("div", { text: n }); })) : null),
+              h("details", { class: "note" }, h("summary", { text: "SHA-256" }), shaLine(p.sha256)), p.notes.length ? h("details", { class: "note" }, h("summary", { class: "meh", text: p.notes.length === 1 ? "One thing to look at" : p.notes.length + " things to look at" }), p.notes.map(function (n) { return h("div", { text: n }); })) : null),
               p.version || "?", h("span", { text: p.kind }), k.pill(SIG[p.signature][0], SIG[p.signature][1]), h("span", { class: "muted", text: p.nodes ? p.nodes.join(", ") : "all sites" }),
               h("span", { class: "muted", text: p.fetched.length ? p.fetched.map(function (f) { return f[0] + ", " + ago(f[1]); }).join("; ") : "nobody yet" }), admin ? h("button", { type: "button", class: "btn ghost", text: "Remove", onclick: function () { remove(p); } }) : null];
           }), "Empty. Paid themes and a client's own plugins go here; the ones on WordPress.org do not need it."))),
           admin ? h("div", { class: "span-4" }, form) : null),
         h("section", { class: "panel gap how" }, h("h2", { text: "On the site's VM" }),
-          h("pre", { text: "doas wasp-library.sh list\ndoas wasp-library.sh install NAME" }),
-          h("p", { text: "This Hive cannot install anything: somebody on the VM asks for it. The VM does not trust this Hive either. It takes a package only if it is signed with your key, or if you type the SHA-256 that your own computer shows for the file. It then looks for malware, keeps the version it replaces, and puts that back if the site stops answering." }))]);
+          h("pre", { text: "doas wasp-library.sh list\ndoas wasp-library.sh install NAME                              # signed\ndoas wasp-library.sh install NAME --sha256 THE-64-CHARACTERS   # not signed" }),
+          h("p", { text: "This Hive cannot install anything: somebody on the VM asks for it. The VM does not trust this Hive either, because whoever controls the files every site installs controls every site. So it wants one of two proofs from you." }),
+          h("h3", { text: "The SHA-256, for a file or two" }),
+          h("p", { text: "It is the fingerprint of the file. Take it from the zip on your own computer, just after you downloaded it from the vendor:" }),
+          h("pre", { text: "Windows (PowerShell)   Get-FileHash .\\elementor-pro.zip\nMac                    shasum -a 256 elementor-pro.zip\nLinux                  sha256sum elementor-pro.zip" }),
+          h("p", { text: "This page shows it too, before the upload and in the list. That is handy to compare with. But a Hive that was broken into could show any number, so what you type on the VM should be the one from your computer." }),
+          h("h3", { text: "Your signature, for many sites" }),
+          h("p", { text: "You may sign what somebody else made. It does not say you wrote it: it says this is the file you got from the vendor. Sign it once on your computer, upload both files, and no site asks for the 64 characters again." }),
+          h("pre", { text: "minisign -Sm elementor-pro.zip -s library.key" }),
+          h("h3", { text: "Does the vendor publish it?" }),
+          h("p", { text: "Seldom. WordPress.org publishes them for its own plugins, which do not need this library. Most paid ones have none: look in your account there or ask their support. If the vendor names one, compare it with yours before you upload." }))]);
     }).catch(k.fail);
   }
 
