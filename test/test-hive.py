@@ -178,6 +178,7 @@ class Http(unittest.TestCase):
         with cls.hive.store.conn() as c:
             c.execute("INSERT INTO nodes VALUES ('n1', ?, '', 0, 0)", (hs.sha256_hex("tok1"),))
             c.execute("INSERT INTO users VALUES ('ops', ?, ?, 0, 0, 0)", (hs.hash_password("pw-long-enough"), SECRET))
+            c.execute("INSERT INTO accounts (name, role) VALUES ('ops', 'admin')")
 
     @classmethod
     def tearDownClass(cls):
@@ -261,6 +262,130 @@ class Http(unittest.TestCase):
         self.req("POST", "/api/v1/logout", {}, {"Cookie": sid})
         self.assertEqual(self.req("GET", "/api/v1/fleet", headers={"Cookie": sid})[0].status, 401)
 
+    # ── Accounts (2.2) ───────────────────────────────────────────────────
+    def cookie(self, r):
+        return {"Cookie": r.getheader("Set-Cookie").split(";")[0]}
+
+    def change(self, ck, what, body, secret=SECRET, user="ops"):
+        """One change with its own ticket, as the page does it."""
+        self.hive.fails.clear()
+        with self.hive.store.conn() as c:
+            c.execute("UPDATE users SET totp_last_step=0 WHERE name=?", (user,))
+        r, b = self.req("POST", "/api/v1/users/ticket", {"totp": hs.totp_at(secret, int(time.time() // 30))}, ck)
+        t = json.loads(b).get("ticket", "")
+        r, b = self.req("POST", "/api/v1/users/" + what, body, dict(ck, **{"X-Hive-Ticket": t}))
+        return r.status, json.loads(b)
+
+    def finish(self, user, code, pw, secret):
+        return self.req("POST", "/api/v1/setup/finish", {"user": user, "code": code, "password": pw,
+                                                          "totp": hs.totp_at(secret, int(time.time() // 30))})
+
+    def test_accounts(self):
+        ck = self.cookie(self.login()[0])
+        self.assertEqual(self.req("GET", "/api/v1/users")[0].status, 401)
+        # Nothing without a fresh code, and a ticket buys one change.
+        self.assertEqual(self.req("POST", "/api/v1/users/add", {"name": "ann"}, ck)[0].status, 403)
+        st, j = self.change(ck, "add", {"name": "ann", "role": "viewer"})
+        self.assertEqual(st, 200)
+        code = j["setup_code"]
+        self.assertRegex(code, r"^([A-Z2-9]{5}-){3}[A-Z2-9]{5}$")
+        with self.hive.store.conn() as c:
+            self.assertNotIn(code.replace("-", ""), str([tuple(r) for r in c.execute("SELECT * FROM accounts")]), "only its hash is kept")
+        self.assertEqual(self.change(ck, "add", {"name": "ANN"})[0], 409, "one name, however it is written")
+        self.assertEqual(self.change(ck, "add", {"name": "a b<"})[0], 400)
+        # No password and no authenticator yet: no sign-in, whatever is typed.
+        for totp in ("000000", hs.totp_at("", int(time.time() // 30))):
+            self.assertEqual(self.req("POST", "/api/v1/login", {"user": "ann", "password": "", "totp": totp})[0].status, 401)
+        self.hive.fails.clear()
+        # A wrong code, a wrong name: the same answer.
+        a = self.req("POST", "/api/v1/setup/start", {"user": "ann", "code": "AAAAA-AAAAA-AAAAA-AAAAA"})
+        b = self.req("POST", "/api/v1/setup/start", {"user": "nobody", "code": code})
+        self.assertEqual((a[0].status, a[1]), (b[0].status, b[1]))
+        self.assertEqual(a[0].status, 401)
+        r, b = self.req("POST", "/api/v1/setup/start", {"user": "ann", "code": code.lower().replace("-", " ")})
+        self.assertEqual(r.status, 200, "typed small and without dashes is fine")
+        d = json.loads(b)
+        self.assertEqual(d["needs"], ["password", "totp"])
+        # Short, or with the wrong six digits: not used up.
+        self.assertEqual(self.finish("ann", code, "short", d["secret"])[0].status, 400)
+        self.assertEqual(self.finish("ann", code, "a long enough one", SECRET)[0].status, 401)
+        r, b = self.finish("ann", code, "a long enough one", d["secret"])
+        self.assertEqual((r.status, json.loads(b)["role"]), (200, "viewer"))
+        ann = self.cookie(r)
+        self.assertEqual(self.finish("ann", code, "another long one!", d["secret"])[0].status, 401, "a setup code works once")
+        # A viewer sees the fleet and changes nothing.
+        self.assertEqual(self.req("GET", "/api/v1/fleet", headers=ann)[0].status, 200)
+        self.assertEqual(self.req("GET", "/api/v1/users", headers=ann)[0].status, 403)
+        for p in ("users/ticket", "users/add", "users/role", "library/ticket", "library/upload", "library/remove"):
+            self.assertEqual(self.req("POST", "/api/v1/" + p, {"name": "ann", "role": "admin"}, ann)[0].status, 403, p)
+        # A new authenticator: signed out, the old one is dead, the password is still asked for.
+        st, j = self.change(ck, "reset", {"name": "ann", "what": "totp"})
+        self.assertEqual(st, 200)
+        self.assertEqual(self.req("GET", "/api/v1/fleet", headers=ann)[0].status, 401)
+        self.assertEqual(self.req("POST", "/api/v1/login", {"user": "ann", "password": "a long enough one",
+                                                            "totp": hs.totp_at(d["secret"], int(time.time() // 30))})[0].status, 401)
+        r, b = self.req("POST", "/api/v1/setup/start", {"user": "ann", "code": j["setup_code"]})
+        d2 = json.loads(b)
+        self.assertEqual(d2["needs"], ["totp"])
+        self.assertNotEqual(d2["secret"], d["secret"])
+        self.assertEqual(self.finish("ann", j["setup_code"], "not her password", d2["secret"])[0].status, 401, "the code alone takes no account")
+        self.assertEqual(self.finish("ann", j["setup_code"], "a long enough one", d2["secret"])[0].status, 200)
+        # A new password: the authenticator she has is still asked for.
+        st, j = self.change(ck, "reset", {"name": "ann", "what": "password"})
+        r, b = self.req("POST", "/api/v1/setup/start", {"user": "ann", "code": j["setup_code"]})
+        self.assertEqual(json.loads(b)["needs"], ["password"])
+        self.assertNotIn("secret", json.loads(b))
+        self.assertEqual(self.finish("ann", j["setup_code"], "yet another long one", SECRET)[0].status, 401)
+        # An old code is no code; and a second reset adds to the first.
+        with self.hive.store.conn() as c:
+            c.execute("UPDATE accounts SET setup_until=1 WHERE name='ann'")
+        self.assertEqual(self.req("POST", "/api/v1/setup/start", {"user": "ann", "code": j["setup_code"]})[0].status, 401)
+        st, j = self.change(ck, "reset", {"name": "ann", "what": "totp"})
+        self.hive.fails.clear()
+        self.assertEqual(json.loads(self.req("POST", "/api/v1/setup/start", {"user": "ann", "code": j["setup_code"]})[1])["needs"], ["password", "totp"])
+        # Not yourself; and what an administrator can do to others.
+        for w in ("disable", "remove", "role"):
+            self.assertEqual(self.change(ck, w, {"name": "OPS", "role": "viewer"})[0], 400, w)
+        self.assertEqual(self.change(ck, "disable", {"name": "ann"})[0], 200)
+        self.assertEqual(self.req("POST", "/api/v1/setup/start", {"user": "ann", "code": j["setup_code"]})[0].status, 401, "disabled")
+        self.assertEqual(self.change(ck, "enable", {"name": "ann"})[0], 200)
+        self.assertEqual(self.change(ck, "role", {"name": "ann", "role": "admin"})[0], 200)
+        r, b = self.req("GET", "/api/v1/users", headers=ck)
+        u = {x["name"]: x for x in json.loads(b)["users"]}
+        self.assertEqual((u["ann"]["role"], u["ann"]["state"], u["ops"]["state"]), ("admin", "waiting", "active"))
+        self.assertNotIn(b"pbkdf2", b)
+        self.assertNotIn(SECRET.encode(), b)
+        self.assertEqual(self.change(ck, "remove", {"name": "ann"})[0], 200)
+        self.assertEqual(self.change(ck, "reset", {"name": "ann", "what": "both"})[0], 404)
+        self.hive.fails.clear()
+
+    def test_setup_is_throttled(self):
+        self.hive.fails.clear()
+        for _ in range(5):
+            self.req("POST", "/api/v1/setup/start", {"user": "ops", "code": "x"})
+        self.assertEqual(self.req("POST", "/api/v1/setup/start", {"user": "ops", "code": "x"})[0].status, 429)
+        self.hive.fails.clear()
+
+    def test_no_secret_no_code(self):
+        step = int(time.time() // 30)
+        self.assertIsNone(hs.totp_verify("", hs.totp_at("", step), 0), "an empty key has codes too; none may work")
+
+    def test_old_users_become_administrators_once(self):
+        d = tempfile.mkdtemp(dir=self.d)
+        import sqlite3
+        c = sqlite3.connect(d + "/h.db")
+        c.execute("CREATE TABLE users (name TEXT PRIMARY KEY, pw_hash TEXT NOT NULL, totp_secret TEXT NOT NULL, "
+                  "totp_last_step INTEGER DEFAULT 0, created INTEGER NOT NULL, disabled INTEGER DEFAULT 0)")
+        c.execute("INSERT INTO users VALUES ('old','x','y',0,0,0)")
+        c.commit(), c.close()
+        s = hs.Store(d + "/h.db")
+        with s.conn() as c:
+            self.assertEqual(c.execute("SELECT role FROM accounts WHERE name='old'").fetchone()[0], "admin")
+            c.execute("INSERT INTO users VALUES ('late','x','y',0,0,0)")
+        s = hs.Store(d + "/h.db")
+        with s.conn() as c:
+            self.assertIsNone(c.execute("SELECT 1 FROM accounts WHERE name='late'").fetchone())
+
     def test_cross_origin_post_refused(self):
         r, _ = self.req("POST", "/api/v1/login", {"user": "ops", "password": "x", "totp": "1"},
                         {"Origin": "https://evil.example", "Host": "127.0.0.1:%d" % self.port})
@@ -335,6 +460,8 @@ class WazuhConnector(unittest.TestCase):
                     return self._j({"data": {"affected_items": [{"hour": 3, "events": 50, "alerts": [
                         {"sigid": 100120, "level": 13, "times": 2}, {"sigid": 5501, "level": 3, "times": 7},
                         {"sigid": 1002, "level": 2, "times": 99}]}]}})
+                if "group=glpi" in self.path:
+                    return self._j({"data": {"affected_items": [{"id": 5501}]}})
                 if self.path.startswith("/rules"):
                     return self._j({"data": {"affected_items": [
                         {"id": 100120, "description": "Must-use plugin changed: $(file)"}, {"id": 5501, "description": "Login"}]}})
@@ -391,6 +518,15 @@ class WazuhConnector(unittest.TestCase):
         here = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 6 * 3600))
         self.assertEqual(self.stat_days[-1], here)
         self.assertEqual(len(v["agents"]), 2)
+
+    def test_hidden_machines_and_rules(self):
+        w, _ = self.connector(self.pin)
+        w.cfg.update(WAZUH_HIDE="not-*", WAZUH_HIDE_GROUPS="glpi")
+        w.poll_once()
+        self.assertEqual([a["name"] for a in w.overview["agents"]], ["n1"])
+        self.assertEqual(w.status["agents"], 1)
+        self.assertEqual([x["id"] for x in w.overview["rules"]], [100120])
+        self.assertEqual(w.overview["hours"][-1]["low"], 0, "not counted either")
 
     def test_wrong_pin_sends_no_password(self):
         del self.seen_auth[:]

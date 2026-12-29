@@ -148,7 +148,7 @@ window.HIVE_PAGES = function (k) {
           var wp = mine.filter(function (x) { return x.where === "WordPress"; }), srv = mine.filter(function (x) { return x.where !== "WordPress"; });
           box.appendChild(h("section", { class: "panel gap" },
             h("div", { class: "page-head" }, h("h1", null, h("a", { href: "#/node/" + encodeURIComponent(s.node), text: s.domain || s.node })),
-              h("span", { class: old || s.result !== "complete" ? "bad" : "muted", text: s.at ? (s.result === "complete" ? "" : "scan " + s.result + ", ") + "scanned " + ago(s.at) : "never scanned" })),
+              h("span", { class: old || s.result !== "complete" ? "bad" : "muted", text: s.at ? (s.result === "complete" ? "" : "scan " + s.result + ", ") + "scanned " + ago(s.at) : s.result === "never" ? "waiting for its first report" : "not scanned yet; the scan runs daily" })),
             h("h2", { text: "WordPress, plugins and themes" }), table(["Severity", "CVE", "In", "Fixed in"], wp.map(function (x) { return line(x).concat([fix(x)]); }), "No known flaw in what is installed."),
             h("h2", { class: "sub", text: "The server under it" + (s.host_at ? ", scanned " + ago(s.host_at) : "") }),
             table(["Severity", "CVE", "In", "Fixed in", "Part"], srv.map(function (x) { return line(x).concat([fix(x), h("span", { class: "muted", text: x.where })]); }), s.host_at ? "No high or critical flaw with a fix." : "Not reported (WASP 10.80 and later).")));
@@ -210,7 +210,7 @@ window.HIVE_PAGES = function (k) {
     api("/api/v1/library").then(function (d) {
       k.chrome(true, null);
       if (!d.enabled) return k.show([h("h1", { text: "Library" }), h("p", { class: "muted", text: "Switched off on this Hive (LIBRARY=0 in hive.conf)." })]);
-      var file = null, sigF = null, msg = h("p", { class: said && said.bad ? "error" : "good", role: "status", text: said ? said.text : "" }), notes = h("ul", { class: "notes" });
+      var admin = k.me().role === "admin", file = null, sigF = null, msg = h("p", { class: said && said.bad ? "error" : "good", role: "status", text: said ? said.text : "" }), notes = h("ul", { class: "notes" });
       if (said && said.notes) said.notes.forEach(function (n) { notes.appendChild(h("li", { text: n })); });
       var pick = h("input", { type: "file", multiple: true, accept: ".zip,.minisig", class: "sr", id: "lib-file" }), what = h("div", { class: "drop-what" });
       var code = h("input", { inputmode: "numeric", maxlength: "6", autocomplete: "one-time-code", placeholder: "000000", "aria-label": "Authenticator code", class: "code" }), go = h("button", { class: "btn", type: "submit", text: "Upload" }), bar = h("i");
@@ -261,17 +261,118 @@ window.HIVE_PAGES = function (k) {
       var SIG = { good: ["ok", "signed"], unchecked: ["operator", "signed, not checked here"], none: ["warning", "not signed"] };
       k.show([h("div", { class: "page-head" }, h("h1", { text: "Library" })),
         h("div", { class: "grid" },
-          h("div", { class: "span-8" }, h("section", { class: "panel" }, h("h2", { text: "Kept here" }), table(["Name", "Version", "Kind", "Signature", "For", "Fetched by", ""], d.packages.map(function (p) {
+          h("div", { class: admin ? "span-8" : "span-12" }, h("section", { class: "panel" }, h("h2", { text: "Kept here" }), table(["Name", "Version", "Kind", "Signature", "For", "Fetched by", ""], d.packages.map(function (p) {
             return [h("div", null, h("b", { text: p.name || p.slug }), h("div", { class: "note mono", title: p.sha256, text: p.slug + "  ·  " + (p.size / 1048576).toFixed(1) + " MB  ·  added " + ago(p.at) + " by " + p.by }),
               p.notes.length ? h("details", { class: "note" }, h("summary", { class: "meh", text: p.notes.length === 1 ? "One thing to look at" : p.notes.length + " things to look at" }), p.notes.map(function (n) { return h("div", { text: n }); })) : null),
               p.version || "?", h("span", { text: p.kind }), k.pill(SIG[p.signature][0], SIG[p.signature][1]), h("span", { class: "muted", text: p.nodes ? p.nodes.join(", ") : "all sites" }),
-              h("span", { class: "muted", text: p.fetched.length ? p.fetched.map(function (f) { return f[0] + ", " + ago(f[1]); }).join("; ") : "nobody yet" }), h("button", { type: "button", class: "btn ghost", text: "Remove", onclick: function () { remove(p); } })];
+              h("span", { class: "muted", text: p.fetched.length ? p.fetched.map(function (f) { return f[0] + ", " + ago(f[1]); }).join("; ") : "nobody yet" }), admin ? h("button", { type: "button", class: "btn ghost", text: "Remove", onclick: function () { remove(p); } }) : null];
           }), "Empty. Paid themes and a client's own plugins go here; the ones on WordPress.org do not need it."))),
-          h("div", { class: "span-4" }, form)),
+          admin ? h("div", { class: "span-4" }, form) : null),
         h("section", { class: "panel gap how" }, h("h2", { text: "On the site's VM" }),
           h("pre", { text: "doas wasp-library.sh list\ndoas wasp-library.sh install NAME" }),
           h("p", { text: "This Hive cannot install anything: somebody on the VM asks for it. The VM does not trust this Hive either. It takes a package only if it is signed with your key, or if you type the SHA-256 that your own computer shows for the file. It then looks for malware, keeps the version it replaces, and puts that back if the site stops answering." }))]);
     }).catch(k.fail);
   }
-  return { attacks: attacks, vulns: vulns, wazuh: wazuh, library: function () { libraryPage(); } };
+
+  // ── Users (2.2) ────────────────────────────────────────────────────────────
+  var MISSING = { password: "a password", totp: "an authenticator" };
+  function until(t) { return new Date(t * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); }
+  function users(done) {
+    api("/api/v1/users").then(function (d) {
+      k.chrome(true, null);
+      var msg = h("p", { class: done && done.bad ? "error" : "good", role: "status", text: done && done.text || "" });
+      var code = h("input", { inputmode: "numeric", maxlength: "6", autocomplete: "one-time-code", placeholder: "000000", "aria-label": "Your authenticator code", class: "code" });
+      function bad(t) { msg.className = "error"; msg.textContent = t; }
+      function act(what, body, said) {
+        var c = code.value.trim();
+        if (!/^\d{6}$/.test(c)) { bad("Type the six digits from your own authenticator app first; each change needs a fresh code."); code.focus(); return; }
+        api("/api/v1/users/ticket", { method: "POST", body: { totp: c } })
+          .then(function (j) { return api("/api/v1/users/" + what, { method: "POST", body: body, ticket: j.ticket }); })
+          .then(function (j) {
+            if (j.setup_code && j.name === d.me) return handover(j, true);
+            users(j.setup_code ? { handover: j } : { text: said });
+          }).catch(function (e) { code.value = ""; bad(e.message.charAt(0).toUpperCase() + e.message.slice(1) + "."); });
+      }
+      var name = h("input", { maxlength: "32", autocomplete: "off", spellcheck: "false", required: true, "aria-label": "User name" });
+      var role = h("select", { "aria-label": "Role" }, h("option", { value: "viewer", text: "Viewer: sees everything, changes nothing" }), h("option", { value: "admin", text: "Administrator: users and the library too" }));
+      var form = h("form", { class: "panel up", onsubmit: function (e) { e.preventDefault(); act("add", { name: name.value.trim(), role: role.value }); } },
+        h("h2", { text: "Add a user" }), h("label", { class: "code-l" }, "User name", name), h("label", { class: "code-l" }, "May do", role),
+        h("p", { class: "note", text: "You get a setup code to pass on. With it they choose their own password and set up their own authenticator, before they see anything here." }),
+        h("button", { class: "btn", type: "submit", text: "Add" }));
+      var STATE = { active: ["ok", "active"], waiting: ["warning", "waiting for setup"], expired: ["critical", "setup code expired"], disabled: ["never", "disabled"] };
+      function menu(u) {
+        var self = u.name === d.me, s = h("select", { "aria-label": "Change " + u.name });
+        [["", "Change…"], ["totp", "Require a new authenticator"], ["password", "Require a new password"], ["both", "Require both, new"]]
+          .concat(self ? [] : [[u.role === "admin" ? "viewer" : "admin", u.role === "admin" ? "Make a viewer" : "Make an administrator"], u.state === "disabled" ? ["enable", "Enable"] : ["disable", "Disable"], ["remove", "Remove"]])
+          .forEach(function (o) { s.appendChild(h("option", { value: o[0], text: o[1] })); });
+        s.addEventListener("change", function () {
+          var v = s.value; s.value = "";
+          if (v === "totp" || v === "password" || v === "both") act("reset", { name: u.name, what: v });
+          else if (v === "admin" || v === "viewer") act("role", { name: u.name, role: v }, u.name + " is now " + (v === "admin" ? "an administrator." : "a viewer."));
+          else if (v) act(v, { name: u.name }, u.name + { enable: " can sign in again.", disable: " is disabled, and signed out everywhere.", remove: " is removed, and signed out everywhere." }[v]);
+        });
+        return s;
+      }
+      k.show([h("div", { class: "page-head" }, h("h1", { text: "Users" }), h("label", { class: "code-l inline" }, "Your authenticator code, for each change", code)), msg,
+        done && done.handover ? card(done.handover) : null,
+        h("div", { class: "grid" },
+          h("div", { class: "span-8" }, h("section", { class: "panel" }, table(["Name", "Role", "State", "Last sign-in", "Signed in", ""], d.users.map(function (u) {
+            return [h("div", null, h("b", { text: u.name }), u.name === d.me ? h("span", { class: "muted", text: "  you" }) : null), u.role === "admin" ? "administrator" : "viewer",
+              h("div", null, k.pill(STATE[u.state][0], STATE[u.state][1]), u.needs.length && u.state !== "disabled" ? h("div", { class: "note", text: "still to set: " + u.needs.map(function (n) { return MISSING[n]; }).join(" and ") + (u.state === "waiting" ? ", before " + until(u.setup_until) : "") }) : null),
+              h("span", { class: "muted", text: ago(u.last_login) }), h("span", { class: "muted", text: u.sessions ? (u.sessions === 1 ? "1 place" : u.sessions + " places") : "no" }), menu(u)];
+          })))),
+          h("div", { class: "span-4" }, form)),
+        h("section", { class: "panel gap" }, h("h2", { text: "What happened last" }), table(["When", "Who", "What", "", "From"], d.log.map(function (l) {
+          return [h("span", { class: "muted", text: clock(l.at) }), l.actor || "", String(l.action).replace(/-/g, " "), h("span", { class: "muted", text: l.detail || "" }), h("span", { class: "muted mono", text: l.ip || "console" })];
+        }), "Nothing yet."))]);
+    }).catch(k.fail);
+  }
+  function card(j) {
+    var addr = location.origin + "/#/setup", b = h("button", { type: "button", class: "btn ghost", text: "Copy the code", onclick: function () {
+      if (navigator.clipboard) navigator.clipboard.writeText(j.setup_code).then(function () { b.textContent = "Copied"; });
+    } });
+    return h("section", { class: "panel setup-code", role: "status" }, h("h2", { text: "Setup code for " + j.name }), h("div", { class: "row" }, h("code", { text: j.setup_code }), b),
+      h("p", { text: "Shown once. It works once, until " + until(j.until) + ". They open " + addr + " and type their name and this code. Send the code another way than the address, or read it to them." }));
+  }
+  function handover(j) {      // you reset yourself: you are signed out already
+    k.chrome(false);
+    k.show(h("section", { class: "login" }, h("div", { class: "login-wide" }, card(j), h("button", { type: "button", class: "btn", text: "Set it up now", onclick: function () { setup(j.name, j.setup_code); } }))));
+  }
+  function qr(rows) {
+    var n = rows.length, px = 5, q = 4, c = h("canvas", { width: (n + 2 * q) * px, height: (n + 2 * q) * px, class: "qr", role: "img", "aria-label": "QR code for your authenticator app" }), g = c.getContext("2d");
+    g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.fillStyle = "#000";
+    rows.forEach(function (r, y) { for (var x = 0; x < n; x++) if (r[x] === "1") g.fillRect((x + q) * px, (y + q) * px, px, px); });
+    return c;
+  }
+  function setup(user, given) {
+    k.chrome(false);
+    var err = h("p", { class: "error", role: "alert" }), u = h("input", { name: "user", autocomplete: "username", required: true, value: user || "" }), c = h("input", { name: "code", autocomplete: "off", spellcheck: "false", required: true, class: "mono", placeholder: "XXXXX-XXXXX-XXXXX-XXXXX", value: given || "" });
+    function say(e) { err.textContent = e.message.charAt(0).toUpperCase() + e.message.slice(1) + "."; }
+    k.show(h("section", { class: "login" }, h("form", { id: "setup-form", class: "panel login-panel", onsubmit: function (e) {
+      e.preventDefault(); err.textContent = "";
+      api("/api/v1/setup/start", { method: "POST", body: { user: u.value.trim(), code: c.value } }).then(function (j) { step2(u.value.trim(), c.value, j); }).catch(say);
+    } }, h("h1", { text: "Set up your sign-in" }), h("p", { class: "muted", text: "For a new account, or after a reset. An administrator gives you the code." }),
+      h("label", null, "User", u), h("label", null, "Setup code", c), h("button", { class: "btn", type: "submit", text: "Continue" }), err, h("button", { class: "btn ghost", type: "button", text: "Back to sign-in", onclick: k.login }))));
+    (user ? given ? c : c : u).focus();
+  }
+  function step2(user, code, j) {
+    var np = j.needs.indexOf("password") >= 0, nt = j.needs.indexOf("totp") >= 0, err = h("p", { class: "error", role: "alert" }), go = h("button", { class: "btn", type: "submit", text: "Save and sign in" });
+    var hid = h("input", { name: "username", autocomplete: "username", value: user, class: "sr", tabindex: "-1", "aria-hidden": "true" }), p1 = h("input", { type: "password", autocomplete: np ? "new-password" : "current-password", required: true }), p2 = h("input", { type: "password", autocomplete: "new-password", required: true });
+    var t = h("input", { inputmode: "numeric", pattern: "[0-9]{6}", maxlength: "6", autocomplete: "one-time-code", required: true });
+    k.show(h("section", { class: "login" }, h("form", { id: "setup-form", class: "panel login-panel", onsubmit: function (e) {
+      e.preventDefault(); err.textContent = "";
+      if (np && p1.value.length < j.min) { err.textContent = "The password needs " + j.min + " characters or more."; return; }
+      if (np && p1.value !== p2.value) { err.textContent = "The two passwords are not the same."; return; }
+      go.disabled = true;
+      api("/api/v1/setup/finish", { method: "POST", body: { user: user, code: code, password: p1.value, totp: t.value.trim() } })
+        .then(function (r) { k.signedIn(r); if (location.hash === "#/" || !location.hash) k.route(); else location.hash = "#/"; })
+        .catch(function (x) { go.disabled = false; t.value = ""; err.textContent = x.message.charAt(0).toUpperCase() + x.message.slice(1) + "."; });
+    } }, h("h1", { text: "Hello, " + user }), hid,
+      np ? [h("label", null, "New password, " + j.min + " characters or more", p1), h("label", null, "The same again", p2)] : h("label", null, "Your password", p1),
+      nt ? h("div", { class: "enroll" }, h("p", { text: "Scan this with an authenticator app (Aegis, 2FAS, 1Password, Google Authenticator):" }), j.qr ? qr(j.qr) : null,
+        h("details", { open: !j.qr }, h("summary", { text: "Cannot scan it?" }), h("p", { class: "mono key", text: j.secret.replace(/(.{4})/g, "$1 ").trim() }), h("p", { class: "note", text: "Type this key into the app: time-based, 6 digits." }))) : null,
+      h("label", null, nt ? "The six digits it shows now" : "Authenticator code", t), go, err)));
+    p1.focus();
+  }
+  return { users: function () { users(); }, setup: setup, attacks: attacks, vulns: vulns, wazuh: wazuh, library: function () { libraryPage(); } };
 };

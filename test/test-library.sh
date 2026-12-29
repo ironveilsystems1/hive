@@ -52,7 +52,7 @@ python3 - "$H/hive" "$T/hive/data/hive.db" "$SECRET" <<'P'
 import sys, time; sys.path.insert(0, sys.argv[1]); sys.dont_write_bytecode = True
 import hive_server as hs
 s = hs.Store(sys.argv[2])
-with s.conn() as c: c.execute("INSERT INTO users VALUES ('ops',?,?,0,?,0)", (hs.hash_password("correct horse battery"), sys.argv[3], int(time.time())))
+with s.conn() as c: c.execute("INSERT INTO users VALUES ('ops',?,?,0,?,0)", (hs.hash_password("correct horse battery"), sys.argv[3], int(time.time()))); c.execute("INSERT INTO accounts (name, role) VALUES ('ops','admin')")
 P
 PYTHONDONTWRITEBYTECODE=1 python3 "$H/hive/hive_server.py" --config "$T/hive/conf" 2>"$T/hive/log" & SRV=$!
 U="https://127.0.0.1:$PORT"

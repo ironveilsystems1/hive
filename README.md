@@ -21,8 +21,8 @@ no credential that could. The full guide is [docs/HIVE.md](docs/HIVE.md).
 On the Proxmox host, as root, from a signed release:
 
 ```sh
-scp wasp-hive-2.1.tar.gz root@pve:/root/     # from your workstation
-tar -xzf wasp-hive-2.1.tar.gz && cd wasp-hive-2.1
+scp wasp-hive-2.2.tar.gz root@pve:/root/     # from your workstation
+tar -xzf wasp-hive-2.2.tar.gz && cd wasp-hive-2.2
 apt install -y minisign                       # if the host lacks it
 ./install.sh
 ```
@@ -36,7 +36,7 @@ boot runs `hive/install-hive.sh`, which verifies `hive/` against the signed
 manifest again before installing. Then, on the Hive:
 
 ```sh
-doas hive-admin user-add <name>                     # password + authenticator
+doas hive-admin user-add <name>                     # you: password + authenticator; others on the Users page
 doas hive-admin enroll <vm> --client "<client>"     # prints the line to run on that WASP VM
 doas hive-admin pin                                 # compare with the browser's certificate
 ```
@@ -66,7 +66,7 @@ Signed with the same minisign key as WASP (`WASP_PUBKEY` in `install.sh`;
 also published at `minisign._wasp.ironveil.systems`). Check a download:
 
 ```sh
-minisign -Vm wasp-hive-2.1.tar.gz -P <key from install.sh>
+minisign -Vm wasp-hive-2.2.tar.gz -P <key from install.sh>
 ```
 
 ## Licence

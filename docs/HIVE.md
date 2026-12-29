@@ -61,11 +61,10 @@ touching the VMs.
   untrusted. The page builds its DOM with `textContent`, never `innerHTML`. A
   VM reporting `<img onerror=…>` as its hostname gets exactly that text
   displayed.
-- **One write path:** the web interface can add a package to the library or remove
-  one, with a new authenticator code each time, and nothing else (2.0). No VM trusts what is
-  in there on the Hive's word: see [The library](#the-library-20). Enrolling, revoking and adding users happen in `hive-admin`
-  on the Hive's console. A login page that can also add users is a login page
-  worth attacking.
+- **Two things can be written from the web:** the library (2.0) and the users (2.2), by an
+  administrator, with a new authenticator code for every single change. No VM trusts what is
+  in the library on the Hive's word: see [The library](#the-library-20). Enrolling a VM and
+  revoking it happen only in `hive-admin`, on the Hive's console.
 
 **Small.** The server is Python's standard library and nothing else: no pip,
 no npm, no CDN. A console that sees the whole fleet's weak spots should not
@@ -137,6 +136,8 @@ anyone out.
 doas hive-admin user-add alice
 ```
 
+That first user is an administrator. The others are easier on the page: [Users](#users-22).
+
 **3. Each WASP VM.** On the Hive:
 
 ```sh
@@ -198,6 +199,37 @@ why.
 self-signed certificate. Compare the key with the pin printed in step 1, then
 accept it.
 
+### Users (2.2)
+
+The **Users** page is there for administrators. Every change on it needs a new code from the
+administrator's own authenticator.
+
+![The Users page, with made-up people](hive-users.png)
+
+- **Add a user.** You type a name and choose what they may do. You get a setup code, shown
+  once, good for 72 hours and for one use. They open the Hive, choose *I have a setup code*,
+  set their own password and scan their own QR code. Until both are done they see nothing.
+  You never know their password.
+- **Require a new authenticator** (a lost phone), **a new password**, or both. It takes effect
+  at once: they are signed out everywhere and the old one is dead. You pass on a new setup
+  code. With it the Hive asks for what is missing **and for the part you did not reset**, so
+  somebody who intercepts the code still cannot take the account. When you reset both, the
+  code is all there is: read it to them, or hand it over.
+- **Disable, enable, remove**, and change what somebody may do.
+
+| | Administrator | Viewer |
+|---|---|---|
+| Fleet, attacks, flaws, Wazuh, compliance | all sites | all sites |
+| Library | add, remove | look |
+| Users | yes | no |
+
+**A viewer sees every client's sites.** There is no account yet that sees one client only, so
+do not give a client a sign-in.
+
+Nobody can disable, remove or demote himself, so there is always an administrator. If the only
+one loses his phone: `hive-admin user-reset <name>` on the Hive's console. Users made before
+2.2 are administrators.
+
 ### Day to day
 
 | | |
@@ -205,7 +237,9 @@ accept it.
 | `hive-admin nodes` | every VM, its client, when it last reported |
 | `hive-admin rotate <node>` | new token; the old one stops working. Re-enroll the VM with the new line |
 | `hive-admin revoke <node>` | stop accepting that VM; it disappears from the dashboard |
-| `hive-admin user-reset <name>` | new password and authenticator; signs the user out everywhere |
+| `hive-admin user-add <name> --viewer` | a user who only looks; without `--viewer` an administrator |
+| `hive-admin user-add <name> --code` | prints a setup code for them, as the Users page does |
+| `hive-admin user-reset <name>` | new password and authenticator; signs the user out everywhere. `--code` as above |
 | `hive-admin user-disable <name>` | and signed out everywhere |
 | `hive-admin audit 50` | the last 50 sign-ins, refusals, enrollments and changes |
 | `hive-admin pin` | the key pin again |
@@ -424,7 +458,13 @@ WAZUH_USER=hive-ro
 WAZUH_PASSWORD_FILE=/etc/wasp-hive/wazuh.password     # root:hive 0640
 WAZUH_CERT_SHA256=<sha256 of the manager's certificate, hex>
 WAZUH_POLL_MINUTES=10
+WAZUH_HIDE=glpi-*                    # machines that have no place on the page, by agent name
+WAZUH_HIDE_GROUPS=glpi               # and the rules that are only about them, by rule group
 ```
+
+The manager counts alerts by rule and not by machine. So `WAZUH_HIDE` takes a machine and its
+files off the page, `WAZUH_HIDE_GROUPS` takes its own rules out of the list and the counts, and
+a general rule that fired on it (a wrong SSH password, say) still counts.
 
 Get the certificate hash with:
 
@@ -442,12 +482,9 @@ it **unpinned** in red.
 **manager** reports that agent as active within the last three polls. A VM
 cannot claim it: the Hive drops any `_hive` key a report carries.
 
-**Status: written against the documented Wazuh 4.x API, not yet tested
-against a live manager.** `test/test-hive.py` runs it against a stand-in
-manager that answers in the documented shapes, and proves the pin is checked
-before the password is sent. That is not a real manager. The endpoints used
-are listed below. The dashboard shows the connector's last error verbatim, so
-a mismatch with a real manager will be visible rather than silent.
+**Status: runs against a real Wazuh 4.14 manager** (December 2026). `test/test-hive.py` tests it
+against a stand-in and proves that the pin is checked before the password is sent. The dashboard
+shows the connector's last error as it is. What it asks for:
 
 - `POST /security/user/authenticate`
 - `GET /agents`

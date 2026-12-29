@@ -3,6 +3,24 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.2 — Users
+
+- **New: a Users page**, for administrators. Add somebody and pass on a setup code; they choose
+  their own password and set up their own authenticator before they see anything. Require a new
+  authenticator, a new password, or both, from anyone at any time: they are signed out at once.
+  Each change needs a fresh code from your own authenticator. [How](docs/HIVE.md#users-22)
+- **New: viewers**, who see everything and change nothing. Everyone who had a sign-in before is
+  an administrator.
+- **New: `WAZUH_HIDE` and `WAZUH_HIDE_GROUPS`** keep machines and rules that have no place here,
+  a help desk's for example, off the Wazuh page.
+- **A site's card says why it is critical or has a warning** when the numbers on it do not.
+- A VM that has just joined is "waiting for its first report" on the Flaws page. It said "never
+  scanned", which was not true.
+- **The sites' names on the Compliance page can be read**: larger, above their column, with the
+  domain first.
+- `hive-admin user-add` and `user-reset` take `--code`, for a setup code instead of questions.
+- The key of a new authenticator is no longer visible in the Hive's process list for a moment.
+
 ## 2.1 — What the first real install taught
 
 2.0 was installed on a real Proxmox host, with a real WASP VM and a real Wazuh manager. It

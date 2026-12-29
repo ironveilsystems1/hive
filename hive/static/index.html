@@ -25,6 +25,7 @@
     <a href="#/wazuh" data-nav="wazuh">Wazuh</a>
     <a href="#/library" data-nav="library">Library</a>
     <a href="#/compliance" data-nav="compliance">Compliance</a>
+    <a href="#/users" data-nav="users" id="nav-users" hidden>Users</a>
   </nav>
   <div class="top-right" id="topright" hidden>
     <span id="wazuh-chip" class="chip"></span>
@@ -46,6 +47,7 @@
       <label>Authenticator code<input name="totp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
       <button class="btn" type="submit">Sign in</button>
       <p id="login-error" class="error" role="alert"></p>
+      <button class="btn ghost" type="button" id="have-code">I have a setup code</button>
     </form>
   </section>
 </template>

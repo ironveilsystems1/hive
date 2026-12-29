@@ -88,7 +88,7 @@
       headers: Object.assign({}, opts.body ? { "Content-Type": "application/json" } : {}, opts.ticket ? { "X-Hive-Ticket": opts.ticket } : {}),
       body: opts.body ? JSON.stringify(opts.body) : undefined
     }).then(function (r) {
-      if (r.status === 401 && path !== "/api/v1/login") { loginView(); throw new Error("login"); }
+      if (r.status === 401 && path !== "/api/v1/login" && path.indexOf("/api/v1/setup/") !== 0) { loginView(); throw new Error("login"); }
       return r.json().catch(function () { return {}; }).then(function (j) {
         if (!r.ok) { var e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
         return j;
@@ -105,7 +105,7 @@
     document.getElementById("nav").hidden = !on;
     document.getElementById("topright").hidden = !on;
     if (!on) return;
-    var route = (/^#\/(compliance|attacks|flaws|wazuh|library)/.exec(location.hash) || [0, "fleet"])[1];
+    var route = (/^#\/(compliance|attacks|flaws|wazuh|library|users)/.exec(location.hash) || [0, "fleet"])[1];
     document.querySelectorAll("#nav a").forEach(function (a) { a.classList.toggle("on", a.getAttribute("data-nav") === route); });
     stamp();
     if (data && data.wazuh) {
@@ -130,19 +130,27 @@
   function leave() { undo.splice(0).forEach(function (f) { f(); }); if (timer) clearTimeout(timer); }
 
   // ── Login ────────────────────────────────────────────────────────────────
+  var me = { user: "", role: "viewer" };
+  function signedIn(j) {
+    me = { user: j.user || "", role: j.role || "viewer" };
+    document.getElementById("who").textContent = me.user;
+    document.getElementById("nav-users").hidden = me.role !== "admin";
+  }
   function loginView() {
     leave();
     chrome(false);
     var tpl = document.getElementById("login-tpl").content.cloneNode(true);
     show(tpl);
+    if (location.hash.indexOf("#/setup") === 0) { pages.setup(""); return; }
     var form = document.getElementById("login-form"), errEl = document.getElementById("login-error");
     form.elements.user.focus();
+    document.getElementById("have-code").addEventListener("click", function () { pages.setup(form.elements.user.value.trim()); });
     form.addEventListener("submit", function (ev) {
       ev.preventDefault();
       errEl.textContent = "";
       api("/api/v1/login", { method: "POST", body: {
         user: form.elements.user.value, password: form.elements.password.value, totp: form.elements.totp.value.trim() } })
-        .then(function (j) { form.reset(); document.getElementById("who").textContent = j.user || ""; route(); })
+        .then(function (j) { form.reset(); signedIn(j); route(); })
         .catch(function (e) {
           errEl.textContent = e.status === 429 ? e.message : "Sign-in failed. Check the password and use a fresh code.";
           form.elements.totp.value = "";
@@ -240,6 +248,8 @@
       h("div", { class: "stat" }, h("div", { class: "l", text: "Bans / 24h" }),
         h("div", { class: "v" }, h("span", { class: cs.lapi_ok === false ? "bad" : "", title: cs.lapi_ok === false ? "LAPI unreachable" : "",
           text: (cs.decisions || 0) + " / " + (cs.alerts_24h || 0) })))));
+    // The reason, when it is none of the four numbers above.
+    if (n.health && !/^(OK|HEALTHY)\b/i.test(n.health)) add(t, h("div", { class: "tile-sub " + (n.state === "critical" ? "bad" : "meh"), text: n.health }));
     // 10.34: links on this site's pages that now lead somewhere they should not.
     if (n.links_bad) add(t, h("div", { class: "tile-sub bad", text: n.links_bad + " link(s) to other sites need removing" }));
     // 10.39: "discourage search engines" left on hides the site from Google.
@@ -504,8 +514,9 @@
         }));
         var fw = d.framework, nodes = (d.nodes || []).filter(function (n) { return !state.client || (n.client || "") === state.client; });
         var thead = h("tr", null, h("th", { text: "Control" }), nodes.map(function (n) {
-          return h("th", { class: "node", title: (n.client ? n.client + " / " : "") + n.node },
-            h("a", { href: "#/node/" + encodeURIComponent(n.node), text: n.node }));
+          // Upright while there is room; many sites are turned on their side.
+          return h("th", { class: "node" + (nodes.length > 8 ? " tall" : ""), title: (n.client ? n.client + " / " : "") + n.node },
+            h("a", { href: "#/node/" + encodeURIComponent(n.node) }, h("b", null, String(n.domain || n.node).split(/(?=\.)/).map(function (x, i) { return [i ? h("wbr") : null, x]; })), n.domain && n.domain !== n.node ? h("small", { text: n.node }) : null));
         }));
         var scoreRow = h("tr", { class: "scope-row" }, h("td", null, h("b", { text: "Score" })), nodes.map(function (n) {
           return h("td", { class: "cell mono", text: n.score === null || n.score === undefined ? "–" : n.score });
@@ -540,7 +551,7 @@
 
   // ── Router ───────────────────────────────────────────────────────────────
   var pages = window.HIVE_PAGES({ h: h, svg: svg, api: api, clear: clear, show: show, fail: fail, chrome: chrome, stamp: stamp, schedule: schedule, cleanup: cleanup,
-    route: function () { route(); }, panel: panel, table: table, kv: kv, pill: pill, sevSpan: sevSpan, ago: ago });
+    me: function () { return me; }, signedIn: signedIn, login: function () { loginView(); }, route: function () { route(); }, panel: panel, table: table, kv: kv, pill: pill, sevSpan: sevSpan, ago: ago });
   function route() {
     leave();
     var hsh = location.hash || "#/";
@@ -552,12 +563,14 @@
     if (hsh.indexOf("#/flaws") === 0) return pages.vulns();
     if (hsh.indexOf("#/wazuh") === 0) return pages.wazuh();
     if (hsh.indexOf("#/library") === 0) return pages.library();
+    if (hsh.indexOf("#/users") === 0) return pages.users();
     return fleetView();
   }
-  window.addEventListener("hashchange", route);
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && !document.getElementById("login-form") && !document.querySelector(".map-panel, form.up")) route(); });
+  window.addEventListener("hashchange", function () { if (me.user) route(); else loginView(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && !document.getElementById("login-form") && !document.querySelector(".map-panel, form.up, .setup-code, #setup-form")) route(); });
   document.getElementById("logout").addEventListener("click", function () {
+    me = { user: "", role: "viewer" };
     api("/api/v1/logout", { method: "POST", body: {} }).then(loginView, loginView);
   });
-  api("/api/v1/me").then(function (me) { document.getElementById("who").textContent = me.user; route(); }).catch(function () { /* login shown */ });
+  api("/api/v1/me").then(function (j) { signedIn(j); route(); }).catch(function () { /* login shown */ });
 })();

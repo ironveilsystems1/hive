@@ -6,16 +6,17 @@ hive-admin — the only way to change anything on a WASP Hive.
     hive-admin rotate <node>                   new token for a node (the old one stops working)
     hive-admin revoke <node>                   stop accepting reports from a node
     hive-admin nodes                           list nodes and when each last reported
-    hive-admin user-add <name>                 add a dashboard user (password + authenticator)
-    hive-admin user-reset <name>               new password and authenticator for a user
+    hive-admin user-add <name> [--viewer] [--code]
+                                               add a dashboard user, an administrator unless --viewer;
+                                               --code prints a setup code for them instead of asking here
+    hive-admin user-reset <name> [--code]      new password and authenticator for a user
     hive-admin user-disable <name>
     hive-admin users
     hive-admin audit [N]                       the last N logins, refusals and changes
     hive-admin pin                             this Hive's certificate pin
 
-Run as root on the Hive VM. The web dashboard deliberately has no way to do any
-of this: a console that can enroll nodes or add users over HTTP is a console
-whose login page is worth attacking.
+Run as root on the Hive VM. The first user is made here; an administrator can
+add others on the dashboard's Users page (2.2). Enrolling a VM stays here only.
 """
 import base64
 import getpass
@@ -90,14 +91,14 @@ def _ask_password():
 
 
 def _new_totp(store, name):
-    secret = base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
-    uri = "otpauth://totp/WASP%%20Hive:%s?secret=%s&issuer=WASP%%20Hive&digits=6&period=30" % (name, secret)
+    secret = hs.new_totp_secret()
+    uri = hs.totp_uri(name, secret)
     print("")
     print("  Add this to an authenticator app (Aegis, 2FAS, 1Password, Google Authenticator):")
     print("    secret : %s" % secret)
     print("    or URI : %s" % uri)
     try:
-        q = subprocess.run(["qrencode", "-t", "ANSIUTF8", uri], capture_output=True, text=True)
+        q = subprocess.run(["qrencode", "-t", "ANSIUTF8"], input=uri, capture_output=True, text=True)
         if q.returncode == 0:
             print(q.stdout)
     except OSError:
@@ -175,22 +176,36 @@ def main(argv):
     if cmd in ("user-add", "user-reset"):
         if not args:
             sys.exit("  Usage: hive-admin %s <name>" % cmd)
+        flags, args = [a for a in args if a.startswith("--")], [a for a in args if not a.startswith("--")]
+        if set(flags) - {"--viewer", "--code"} or len(args) != 1 or not hs.USER_RE.match(args[0]):
+            sys.exit("  Usage: hive-admin %s <name> [--viewer] [--code]\n"
+                     "  A name: letters, digits, dot, dash, underscore; 32 at most." % cmd)
         name = args[0]
         with store.conn() as c:
-            exists = c.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone()
+            exists = c.execute("SELECT 1 FROM users WHERE name=? COLLATE NOCASE", (name,)).fetchone()
         if cmd == "user-add" and exists:
             sys.exit("  %s exists. hive-admin user-reset %s" % (name, name))
         if cmd == "user-reset" and not exists:
             sys.exit("  No user %s." % name)
+        role = "viewer" if "--viewer" in flags else "admin"
+        if "--code" in flags:
+            with store.lock, store.conn() as c:
+                if cmd == "user-add":
+                    hs.add_user(c, name, role)
+                code, until = hs.issue_setup(c, name, ["password", "totp"])
+            store.audit(who, cmd, name + " with a setup code")
+            print("  Setup code for %s, shown once, good until %s:\n\n    %s\n\n  They open %s and choose \"I have a setup code\"."
+                  % (name, time.strftime("%Y-%m-%d %H:%M", time.localtime(until)), code, hive_url()))
+            return 0
         pw = _ask_password()
         secret = _new_totp(store, name)
         with store.lock, store.conn() as c:
             if cmd == "user-add":
-                c.execute("INSERT INTO users VALUES (?,?,?,0,?,0)", (name, hs.hash_password(pw), secret, int(time.time())))
-            else:
-                c.execute("UPDATE users SET pw_hash=?, totp_secret=?, totp_last_step=0, disabled=0 WHERE name=?",
-                          (hs.hash_password(pw), secret, name))
-                c.execute("DELETE FROM sessions WHERE user=?", (name,))
+                hs.add_user(c, name, role)
+            c.execute("UPDATE users SET pw_hash=?, totp_secret=?, totp_last_step=0, disabled=0 WHERE name=?",
+                      (hs.hash_password(pw), secret, name))
+            c.execute("UPDATE accounts SET setup_hash='', setup_until=0, needs='', pending_totp='' WHERE name=?", (name,))
+            c.execute("DELETE FROM sessions WHERE user=?", (name,))
         store.audit(who, cmd, name)
         print("  Saved. Every login needs the password and a code.")
         return 0
@@ -205,8 +220,9 @@ def main(argv):
 
     if cmd == "users":
         with store.conn() as c:
-            for r in c.execute("SELECT name, disabled, created FROM users ORDER BY name"):
-                print("  %-24s %s" % (r["name"], "disabled" if r["disabled"] else "active"))
+            for r in c.execute("SELECT u.name, u.disabled, a.role, a.needs FROM users u LEFT JOIN accounts a ON a.name=u.name ORDER BY u.name"):
+                print("  %-32s %-8s %s" % (r["name"], r["role"] or "viewer",
+                                           "disabled" if r["disabled"] else "waiting for setup" if r["needs"] else "active"))
         return 0
 
     if cmd == "audit":

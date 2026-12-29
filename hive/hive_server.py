@@ -25,6 +25,7 @@ authenticator code each time.
 """
 import base64
 import contextlib
+import fnmatch
 import hashlib
 import hmac
 import http.server
@@ -65,6 +66,8 @@ DEFAULTS = {
     "WAZUH_PASSWORD_FILE": "",
     "WAZUH_CERT_SHA256": "",       # pin the manager's certificate
     "WAZUH_POLL_MINUTES": "10",
+    "WAZUH_HIDE": "",              # agents not shown here, by name, commas; * works: glpi-*
+    "WAZUH_HIDE_GROUPS": "",       # rule groups not shown or counted here, commas: glpi
     # 10.34: check where the fleet's links to other sites lead (linkcheck.py).
     # Off unless set: it is this server's first connection to the internet at
     # large, and that is the operator's decision. docs/HIVE.md.
@@ -117,6 +120,9 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS sessions (
   id_hash TEXT PRIMARY KEY, user TEXT NOT NULL, created INTEGER NOT NULL,
   expires INTEGER NOT NULL, ip TEXT);
+CREATE TABLE IF NOT EXISTS accounts (
+  name TEXT PRIMARY KEY, role TEXT NOT NULL DEFAULT 'viewer', setup_hash TEXT DEFAULT '',
+  setup_until INTEGER DEFAULT 0, needs TEXT DEFAULT '', pending_totp TEXT DEFAULT '', last_login INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS audit (
   at INTEGER NOT NULL, actor TEXT, action TEXT, detail TEXT, ip TEXT);
 CREATE TABLE IF NOT EXISTS wazuh (
@@ -146,7 +152,13 @@ class Store:
         self.lock = threading.Lock()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with self.conn() as c:
+            # Before 2.2 every user could do everything, and every user was made on
+            # the console: they become administrators, once. Whoever has no row
+            # after that is a viewer.
+            old = not c.execute("SELECT 1 FROM sqlite_master WHERE name='accounts'").fetchone()
             c.executescript(SCHEMA)
+            if old:
+                c.execute("INSERT OR IGNORE INTO accounts (name, role) SELECT name, 'admin' FROM users")
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -215,13 +227,78 @@ def totp_verify(secret_b32, code, last_step, now=None):
     """Returns the matching time step, or None. A step at or before the last
     one accepted is refused, so a code seen over a shoulder cannot be replayed
     inside its 30 seconds."""
-    if not re.fullmatch(r"\d{6}", code or ""):
-        return None
+    if not secret_b32 or not re.fullmatch(r"\d{6}", code or ""):
+        return None         # no authenticator set up: no code is right
     step = int((now or time.time()) // 30)
     for s in (step - 1, step, step + 1):
         if s > last_step and hmac.compare_digest(totp_at(secret_b32, s), code):
             return s
     return None
+
+
+# ── Accounts (2.2) ───────────────────────────────────────────────────────────
+# An administrator never sets or sees anybody's password or authenticator. He
+# gets a setup code to pass on, once; its owner uses it, once, to set what is
+# missing. What a reset takes away is gone at once, and the factor that was not
+# reset is still asked for, so the code alone is not enough to take an account.
+USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+ROLES = ("admin", "viewer")
+SETUP_HOURS = 72
+SETUP_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"     # nothing that looks like something else
+PW_MIN, PW_MAX = 12, 256
+
+
+def setup_norm(code):
+    return re.sub(r"[^A-Z0-9]", "", str(code).upper())[:64]
+
+
+def issue_setup(c, name, needs):
+    """Take away what is being reset, sign the user out everywhere, and return
+    the setup code. Only its hash is kept."""
+    raw = "".join(secrets.choice(SETUP_ALPHABET) for _ in range(20))
+    until = int(time.time()) + SETUP_HOURS * 3600
+    if "password" in needs:
+        c.execute("UPDATE users SET pw_hash='' WHERE name=?", (name,))
+    if "totp" in needs:
+        c.execute("UPDATE users SET totp_secret='', totp_last_step=0 WHERE name=?", (name,))
+    c.execute("INSERT OR IGNORE INTO accounts (name) VALUES (?)", (name,))
+    # A second reset before the first was used adds to it.
+    old = c.execute("SELECT needs FROM accounts WHERE name=?", (name,)).fetchone()["needs"]
+    both = [n for n in ("password", "totp") if n in needs or n in old.split(",")]
+    c.execute("UPDATE accounts SET setup_hash=?, setup_until=?, needs=?, pending_totp='' WHERE name=?",
+              (sha256_hex(raw), until, ",".join(both), name))
+    c.execute("DELETE FROM sessions WHERE user=?", (name,))
+    return "-".join(raw[i:i + 5] for i in range(0, 20, 5)), until
+
+
+def add_user(c, name, role):
+    c.execute("INSERT INTO users VALUES (?,'','',0,?,0)", (name, int(time.time())))
+    c.execute("INSERT OR REPLACE INTO accounts (name, role) VALUES (?,?)", (name, role))
+
+
+def totp_uri(name, secret):
+    return "otpauth://totp/WASP%%20Hive:%s?secret=%s&issuer=WASP%%20Hive&digits=6&period=30" % (name, secret)
+
+
+def new_totp_secret():
+    return base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
+
+
+def qr_rows(text):
+    """The QR code as rows of 0 and 1, for the page to draw. Without qrencode
+    the page shows the key to type."""
+    import subprocess
+    try:
+        # On stdin: an argument would be in the process list.
+        q = subprocess.run(["qrencode", "-t", "ASCII", "-m", "0"], input=text.encode(), capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    rows = [ln for ln in q.stdout.decode("ascii", "replace").split("\n") if ln.strip()]
+    if q.returncode or not rows:
+        return None
+    n = len(rows)
+    out = ["".join("1" if ln[i:i + 1] == "#" else "0" for i in range(0, 2 * n, 2)) for ln in rows]
+    return out if 21 <= n <= 177 else None
 
 
 # ── Compliance ───────────────────────────────────────────────────────────────
@@ -667,6 +744,10 @@ class Wazuh:
                         auth="%s:%s" % (self.cfg["WAZUH_USER"], password))["data"]["token"]
         agents = self._req("GET", "/agents?limit=500&select=id,name,status,version,lastKeepAlive,os.name,group",
                            token=tok)["data"]["affected_items"]
+        # Machines that have no place on this page (a help desk, say) are left out
+        # before anything else is asked about them.
+        hide = [p.strip() for p in self.cfg["WAZUH_HIDE"].split(",") if p.strip()]
+        agents = [a for a in agents if not any(fnmatch.fnmatchcase(str(a.get("name", "")), p) for p in hide)]
         with self.store.conn() as c:
             names = {r["name"] for r in c.execute("SELECT name FROM nodes WHERE revoked=0")}
         found = 0
@@ -714,6 +795,11 @@ class Wazuh:
                 "files": [], "hours": [], "rules": [], "levels": {}, "stats_error": ""}
         try:
             now, counts, hours = time.time(), {}, {}
+            hidden = set()
+            for g in self.cfg["WAZUH_HIDE_GROUPS"].split(","):
+                if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", g.strip()):
+                    got = self._req("GET", "/rules?limit=500&select=id&group=" + g.strip(), token=tok)["data"]["affected_items"]
+                    hidden |= {int(r["id"]) for r in got}
             # Its days are days where it stands, not here.
             info = (self._req("GET", "/manager/info", token=tok)["data"]["affected_items"] or [{}])[0]
             z = re.fullmatch(r"([+-])(\d\d):?(\d\d)", str(info.get("tz_offset", "")))
@@ -732,7 +818,7 @@ class Wazuh:
                 b = {"day": day, "hour": hr, "events": h.get("events", 0), "low": 0, "mid": 0, "high": 0}
                 for al in h.get("alerts", []) or []:
                     lv, n = int(al.get("level", 0)), int(al.get("times", 0))
-                    if lv < 3:          # below the level Wazuh records an alert at
+                    if lv < 3 or int(al.get("sigid", 0)) in hidden:     # under 3 Wazuh records no alert
                         continue
                     b["high" if lv >= 10 else "mid" if lv >= 7 else "low"] += n
                     k = counts.setdefault(int(al.get("sigid", 0)), [lv, 0])
@@ -897,6 +983,29 @@ def make_handler(hive):
                               (sha256_hex(m.group(1)), int(time.time()))).fetchone()
             return r["user"] if r else None
 
+        def _role(self, user):
+            with hive.store.conn() as c:
+                r = c.execute("SELECT role FROM accounts WHERE name=?", (user,)).fetchone()
+            return r["role"] if r else "viewer"
+
+        def _json(self, limit=4096):
+            raw = self._body(limit)
+            try:
+                d = json.loads(raw.decode()) if raw else {}
+            except (ValueError, UnicodeDecodeError):
+                d = {}
+            return d if isinstance(d, dict) else {}
+
+        def _open_session(self, c, user, ip):
+            """Returns the Set-Cookie header of a new session."""
+            sid, now = secrets.token_urlsafe(32), int(time.time())
+            c.execute("INSERT INTO sessions VALUES (?,?,?,?,?)",
+                      (sha256_hex(sid), user, now, now + int(cfg["SESSION_HOURS"]) * 3600, ip))
+            c.execute("INSERT OR IGNORE INTO accounts (name) VALUES (?)", (user,))
+            c.execute("UPDATE accounts SET last_login=? WHERE name=?", (now, user))
+            return {"Set-Cookie": "hive_session=%s; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=%d"
+                    % (sid, int(cfg["SESSION_HOURS"]) * 3600)}
+
         def _body(self, limit):
             try:
                 n = int(self.headers.get("Content-Length") or 0)
@@ -932,7 +1041,9 @@ def make_handler(hive):
                 return self._send(401, {"error": "login required"})
             now = time.time()
             if path == "/api/v1/me":
-                return self._send(200, {"user": user})
+                return self._send(200, {"user": user, "role": self._role(user)})
+            if path == "/api/v1/users":
+                return self.users(user, now)
             if path == "/api/v1/fleet":
                 return self._send(200, self.fleet(now))
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -1070,31 +1181,11 @@ def make_handler(hive):
                 return self._send(401, {"error": "login required"})
             if cfg["LIBRARY"] != "1":
                 return self._send(404, {"error": "the library is off on this Hive"})
+            if self._role(user) != "admin":
+                return self._send(403, {"error": "only an administrator can change the library"})
             if what == "ticket":
-                if hive.throttled(ip):
-                    return self._send(429, {"error": "too many wrong codes; wait 15 minutes"})
-                raw = self._body(4096)
-                try:
-                    code = str(json.loads(raw.decode()).get("totp", "")) if raw else ""
-                except (ValueError, AttributeError):
-                    code = ""
-                with hive.store.lock, hive.store.conn() as c:
-                    u = c.execute("SELECT * FROM users WHERE name=? AND disabled=0", (user,)).fetchone()
-                    step = totp_verify(u["totp_secret"], code, u["totp_last_step"]) if u else None
-                    if step is not None:
-                        c.execute("UPDATE users SET totp_last_step=? WHERE name=?", (step, user))
-                if step is None:
-                    hive.failed(ip)
-                    hive.store.audit(user, "library-code-refused", "", ip)
-                    return self._send(403, {"error": "that code is wrong, or was used already: wait for the next one"})
-                t = secrets.token_urlsafe(24)
-                with hive.fails_lock:
-                    hive.tickets = {k: v for k, v in hive.tickets.items() if v[1] > time.time()}
-                    hive.tickets[t] = (user, time.time() + 600)
-                return self._send(200, {"ticket": t})
-            with hive.fails_lock:
-                tk = hive.tickets.pop(self.headers.get("X-Hive-Ticket", ""), None)
-            if not tk or tk[0] != user or tk[1] < time.time():
+                return self._ticket(user, ip)
+            if not self._ticket_ok(user):
                 return self._send(403, {"error": "a fresh authenticator code is needed"})
             if what == "remove":
                 raw = self._body(4096)
@@ -1219,7 +1310,7 @@ def make_handler(hive):
                         wz = c.execute("SELECT * FROM wazuh WHERE node=?", (n["name"],)).fetchone()
                         rep = with_hive_facts(json.loads(r["body"]), wz, now, int(cfg["WAZUH_POLL_MINUTES"]))
                         ev = evaluate(hive.compliance, rep, now)[fwid]
-                        col.update(state=summarise(rep, r["received_at"], now, int(cfg["STALE_MINUTES"]))["state"],
+                        col.update(domain=_s(rep.get("domain"), 120), state=summarise(rep, r["received_at"], now, int(cfg["STALE_MINUTES"]))["state"],
                                    score=ev["score"], statuses=[row["status"] for row in ev["controls"]])
                     else:
                         col.update(state="never", score=None, statuses=[])
@@ -1290,6 +1381,10 @@ def make_handler(hive):
                 return self.login()
             if path == "/api/v1/logout":
                 return self.logout()
+            if path in ("/api/v1/setup/start", "/api/v1/setup/finish"):
+                return self.account_setup(path.endswith("finish"))
+            if path.startswith("/api/v1/users/"):
+                return self.users_write(path[len("/api/v1/users/"):])
             if path.startswith("/api/v1/library/"):
                 return self.library_write(path[len("/api/v1/library/"):])
             return self._send(404, {"error": "not found"})
@@ -1400,16 +1495,173 @@ def make_handler(hive):
                 hive.failed(ip)
                 hive.store.audit(user[:64], "login-failed", "", ip)
                 return self._send(401, {"error": "invalid login"})
-            sid = secrets.token_urlsafe(32)
-            exp = int(time.time()) + int(cfg["SESSION_HOURS"]) * 3600
             with hive.store.lock, hive.store.conn() as c:
                 c.execute("UPDATE users SET totp_last_step=? WHERE name=?", (step, user))
-                c.execute("INSERT INTO sessions VALUES (?,?,?,?,?)",
-                          (sha256_hex(sid), user, int(time.time()), exp, ip))
+                cookie = self._open_session(c, user, ip)
             hive.store.audit(user, "login", "", ip)
-            cookie = ("hive_session=%s; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=%d"
-                      % (sid, int(cfg["SESSION_HOURS"]) * 3600))
-            return self._send(200, {"user": user}, extra={"Set-Cookie": cookie})
+            return self._send(200, {"user": user, "role": self._role(user)}, extra=cookie)
+
+        # ── Accounts (2.2) ───────────────────────────────────────────────
+        def _ticket(self, user, ip):
+            """A fresh authenticator code buys one change."""
+            if hive.throttled(ip):
+                return self._send(429, {"error": "too many wrong codes; wait 15 minutes"})
+            code = str(self._json().get("totp", ""))
+            with hive.store.lock, hive.store.conn() as c:
+                u = c.execute("SELECT * FROM users WHERE name=? AND disabled=0", (user,)).fetchone()
+                step = totp_verify(u["totp_secret"], code, u["totp_last_step"]) if u else None
+                if step is not None:
+                    c.execute("UPDATE users SET totp_last_step=? WHERE name=?", (step, user))
+            if step is None:
+                hive.failed(ip)
+                hive.store.audit(user, "code-refused", "", ip)
+                return self._send(403, {"error": "that code is wrong, or was used already: wait for the next one"})
+            t = secrets.token_urlsafe(24)
+            with hive.fails_lock:
+                hive.tickets = {k: v for k, v in hive.tickets.items() if v[1] > time.time()}
+                hive.tickets[t] = (user, time.time() + 600)
+            return self._send(200, {"ticket": t})
+
+        def _ticket_ok(self, user):
+            with hive.fails_lock:
+                tk = hive.tickets.pop(self.headers.get("X-Hive-Ticket", ""), None)
+            return bool(tk and tk[0] == user and tk[1] >= time.time())
+
+        def users(self, me, now):
+            if self._role(me) != "admin":
+                return self._send(403, {"error": "administrators only"})
+            with hive.store.conn() as c:
+                rows = c.execute("SELECT u.name, u.disabled, u.created, a.role, a.needs, a.setup_until, a.last_login, "
+                                 "(SELECT COUNT(*) FROM sessions s WHERE s.user=u.name AND s.expires>?) AS open "
+                                 "FROM users u LEFT JOIN accounts a ON a.name=u.name ORDER BY u.name COLLATE NOCASE",
+                                 (int(now),)).fetchall()
+                log = c.execute("SELECT at, actor, action, detail, ip FROM audit WHERE action NOT LIKE 'ingest%' "
+                                "ORDER BY at DESC, rowid DESC LIMIT 40").fetchall()
+            out = []
+            for r in rows:
+                needs = [n for n in (r["needs"] or "").split(",") if n]
+                state = "disabled" if r["disabled"] else "active" if not needs else \
+                    "waiting" if (r["setup_until"] or 0) > now else "expired"
+                out.append({"name": r["name"], "role": r["role"] or "viewer", "state": state, "needs": needs,
+                            "setup_until": r["setup_until"] or 0, "created": r["created"],
+                            "last_login": r["last_login"] or 0, "sessions": r["open"]})
+            return self._send(200, {"me": me, "users": out, "log": [dict(r) for r in log]})
+
+        def users_write(self, what):
+            """add, reset, role, disable, enable, remove: administrators, with a ticket."""
+            me, ip = self._session(), self._ip()
+            if not me:
+                return self._send(401, {"error": "login required"})
+            if self._role(me) != "admin":
+                hive.store.audit(me, "users-refused", what[:40], ip)
+                return self._send(403, {"error": "administrators only"})
+            if what == "ticket":
+                return self._ticket(me, ip)
+            if what not in ("add", "reset", "role", "disable", "enable", "remove"):
+                return self._send(404, {"error": "not found"})
+            d = self._json()
+            name, role, part = str(d.get("name", "")), str(d.get("role", "viewer")), str(d.get("what", ""))
+            needs = {"password": ["password"], "totp": ["totp"], "both": ["password", "totp"]}.get(part)
+            # What is wrong with the question is said before the code is spent.
+            if not USER_RE.match(name):
+                return self._send(400, {"error": "a name may hold letters, digits, dot, dash and underscore, 32 at most"})
+            if role not in ROLES or (what == "reset" and not needs):
+                return self._send(400, {"error": "bad request"})
+            if name.lower() == me.lower() and what in ("role", "disable", "remove"):
+                return self._send(400, {"error": "not your own account: another administrator does that, or hive-admin on the console"})
+            if not self._ticket_ok(me):
+                return self._send(403, {"error": "a fresh authenticator code is needed"})
+            res, detail = {"ok": True}, name
+            with hive.store.lock, hive.store.conn() as c:
+                u = c.execute("SELECT * FROM users WHERE name=? COLLATE NOCASE", (name,)).fetchone()
+                if what == "add":
+                    if u:
+                        return self._send(409, {"error": "%s exists already" % u["name"]})
+                    add_user(c, name, role)
+                    needs, detail = ["password", "totp"], "%s as %s" % (name, role)
+                elif not u:
+                    return self._send(404, {"error": "no such user"})
+                else:
+                    name = u["name"]
+                if what in ("add", "reset"):
+                    code, until = issue_setup(c, name, needs)
+                    res.update(name=name, setup_code=code, until=until)
+                    if what == "reset":
+                        detail = "%s: %s" % (name, " and ".join(needs))
+                elif what == "role":
+                    c.execute("INSERT OR IGNORE INTO accounts (name) VALUES (?)", (name,))
+                    c.execute("UPDATE accounts SET role=? WHERE name=?", (role, name))
+                    detail = "%s to %s" % (name, role)
+                elif what == "enable":
+                    c.execute("UPDATE users SET disabled=0 WHERE name=?", (name,))
+                else:
+                    c.execute("DELETE FROM sessions WHERE user=?", (name,))
+                    if what == "disable":
+                        c.execute("UPDATE users SET disabled=1 WHERE name=?", (name,))
+                    else:
+                        c.execute("DELETE FROM users WHERE name=?", (name,))
+                        c.execute("DELETE FROM accounts WHERE name=?", (name,))
+            hive.store.audit(me, "user-" + what, detail, ip)
+            return self._send(200, res)
+
+        def account_setup(self, finish):
+            """The owner of a setup code sets what is missing. start: what is
+            missing, and a new authenticator key if that is. finish: all of it
+            at once, and signed in."""
+            ip = self._ip()
+            if hive.throttled(ip):
+                return self._send(429, {"error": "too many wrong codes; wait 15 minutes"})
+            d = self._json()
+            name, now = str(d.get("user", "")), int(time.time())
+            code = sha256_hex(setup_norm(d.get("code", "")))
+
+            def refuse(status, text):
+                hive.failed(ip)
+                hive.store.audit(name[:64], "setup-refused", "", ip)
+                return self._send(status, {"error": text})
+            with hive.store.conn() as c:
+                a = c.execute("SELECT u.*, a.setup_hash, a.setup_until, a.needs, a.pending_totp FROM users u "
+                              "JOIN accounts a ON a.name=u.name WHERE u.name=? AND u.disabled=0", (name,)).fetchone()
+            # One answer for a wrong name, a wrong code, a used one and an old one.
+            if not a or not a["setup_hash"] or not hmac.compare_digest(a["setup_hash"], code) or a["setup_until"] <= now:
+                return refuse(401, "that setup code is wrong, used or expired; ask for a new one")
+            needs = a["needs"].split(",")
+            if not finish:
+                res = {"needs": needs, "min": PW_MIN}
+                if "totp" in needs:
+                    secret = new_totp_secret()
+                    with hive.store.lock, hive.store.conn() as c:
+                        c.execute("UPDATE accounts SET pending_totp=? WHERE name=? AND setup_hash=?", (secret, name, code))
+                    uri = totp_uri(name, secret)
+                    res.update(secret=secret, uri=uri, qr=qr_rows(uri))
+                return self._send(200, res)
+            pw, totp = str(d.get("password", "")), str(d.get("totp", ""))
+            if "password" in needs:
+                if not PW_MIN <= len(pw) <= PW_MAX:
+                    return self._send(400, {"error": "the password needs %d characters or more" % PW_MIN})
+                if name.lower() in pw.lower() and len(pw) < len(name) + PW_MIN:
+                    return self._send(400, {"error": "leave your user name out of the password"})
+                pw_hash = hash_password(pw)
+            else:
+                if not check_password(pw, a["pw_hash"]):
+                    return refuse(401, "that is not your password")
+                pw_hash = a["pw_hash"]
+            secret = a["pending_totp"] if "totp" in needs else a["totp_secret"]
+            step = totp_verify(secret, totp, 0 if "totp" in needs else a["totp_last_step"])
+            if step is None:
+                return refuse(401, "the six digits do not match; take the next ones, and check your device's clock")
+            with hive.store.lock, hive.store.conn() as c:
+                # Used up in the same step that uses it: of two at once, one wins.
+                n = c.execute("UPDATE accounts SET setup_hash='', setup_until=0, needs='', pending_totp='' "
+                              "WHERE name=? AND setup_hash=?", (name, code)).rowcount
+                if n:
+                    c.execute("UPDATE users SET pw_hash=?, totp_secret=?, totp_last_step=? WHERE name=?",
+                              (pw_hash, secret, step, name))
+                    cookie = self._open_session(c, name, ip)
+            if not n:
+                return refuse(401, "that setup code is wrong, used or expired; ask for a new one")
+            hive.store.audit(name, "setup-done", " and ".join(needs), ip)
+            return self._send(200, {"user": name, "role": self._role(name)}, extra=cookie)
 
         def logout(self):
             raw = self.headers.get("Cookie", "")
