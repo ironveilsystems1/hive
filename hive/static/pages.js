@@ -258,7 +258,7 @@ window.HIVE_PAGES = function (k) {
       var code = h("input", { inputmode: "numeric", maxlength: "6", autocomplete: "one-time-code", placeholder: "000000", "aria-label": "Authenticator code", class: "code" }), go = h("button", { class: "btn", type: "submit", text: "Upload" }), bar = h("i");
       var all = h("input", { type: "checkbox", checked: true }), boxes = d.nodes.map(function (n) { return h("input", { type: "checkbox", value: n, disabled: true }); });
       all.addEventListener("change", function () { boxes.forEach(function (b) { b.disabled = all.checked; }); });
-      var qbox = h("ul", { class: "queue" });
+      var qbox = h("ul", { class: "queue" }), signbox = h("div");
       function hex(buf) { return Array.prototype.map.call(new Uint8Array(buf), function (b) { return ("0" + b.toString(16)).slice(-2); }).join(""); }
       function sigOf(f) { return sigs[f.name.toLowerCase() + ".minisig"]; }
       function chosen(list) {
@@ -286,6 +286,16 @@ window.HIVE_PAGES = function (k) {
             busy || q.done ? null : h("button", { type: "button", class: "btn ghost", "aria-label": "Take " + q.f.name + " off the list", text: "✕", onclick: function () { queue.splice(i, 1); drawQ(); } })),
             q.sha ? shaLine(q.sha) : q.dead ? null : h("div", { class: "muted", text: "Working out its SHA-256…" }), q.say ? h("div", { class: q.cls, text: q.say }) : null));
         });
+        // The command with the names of the files chosen, ready to copy (2.6).
+        k.clear(signbox);
+        var un = queue.filter(function (q) { return !q.done && !q.dead && !sigOf(q.f); }).map(function (q) { return /^[\w .()+-]+$/.test(q.f.name) && q.f.name[0] !== "-" ? '"' + q.f.name + '"' : "FILE.zip"; });
+        if (un.length) {
+          var cmd = "minisign -S -s library.key -m " + un.filter(function (x, i) { return un.indexOf(x) === i; }).join(" ");
+          signbox.appendChild(h("details", { class: "note sign" }, h("summary", { text: un.length === 1 ? "Sign it first? Then no site asks for its SHA-256" : "Sign them first? Then no site asks for a SHA-256" }),
+            h("p", { text: "On your own computer, in the folder with the zip and your library.key:" }), shaLine(cmd),
+            h("p", { text: "Then drop the new .minisig here as well. No key yet? The steps are at the bottom of this page." }),
+            h("button", { type: "button", class: "btn ghost", text: "Show me the steps", onclick: function () { var t = document.getElementById("how-sign"); if (t) { t.scrollIntoView(); t.focus(); } } })));
+        }
         var n = queue.filter(function (q) { return !q.done; }).length;
         go.textContent = n > 1 ? "Upload " + n + " files" : "Upload"; go.disabled = busy;
       }
@@ -331,7 +341,7 @@ window.HIVE_PAGES = function (k) {
           if (n < todo.length) { bad(t + " What went wrong is under each file above; the others are safe."); return; }
           libraryPage({ text: t, notes: Array.prototype.map.call(notes.children, function (l) { return l.textContent; }) });
         }).catch(function (er) { bad(er.message.charAt(0).toUpperCase() + er.message.slice(1) + "."); });
-      } }, h("h2", { text: "Add themes and plugins" }), drop, qbox,
+      } }, h("h2", { text: "Add themes and plugins" }), drop, qbox, signbox,
         h("fieldset", null, h("legend", { text: "Which sites may fetch it" }), h("label", { class: "ck" }, all, "All sites"), d.nodes.map(function (n, i) { return h("label", { class: "ck" }, boxes[i], n); })),
         h("div", { class: "row" }, h("label", { class: "code-l" }, "Authenticator code", code), go), h("div", { class: "prog" }, bar), msg, notes);
       function remove(p) {
@@ -357,9 +367,22 @@ window.HIVE_PAGES = function (k) {
           h("p", { text: "It is the fingerprint of the file. Take it from the zip on your own computer, just after you downloaded it from the vendor:" }),
           h("pre", { text: "Windows (PowerShell)   Get-FileHash .\\elementor-pro.zip\nMac                    shasum -a 256 elementor-pro.zip\nLinux                  sha256sum elementor-pro.zip" }),
           h("p", { text: "This page shows it too, before the upload and in the list. That is handy to compare with. But a Hive that was broken into could show any number, so what you type on the VM should be the one from your computer." }),
-          h("h3", { text: "Your signature, for many sites" }),
+          h("h3", { id: "how-sign", tabindex: "-1", text: "Your signature, for many sites" }),
           h("p", { text: "You may sign what somebody else made. It does not say you wrote it: it says this is the file you got from the vendor. Sign it once on your computer, upload both files, and no site asks for the 64 characters again." }),
-          h("pre", { text: "minisign -Sm elementor-pro.zip -s library.key" }),
+          h("ol", { class: "steps" },
+            h("li", null, h("b", { text: "Get minisign, once, on your own computer." }), " It is a small free program. Not on this Hive and not on a site's VM.",
+              h("pre", { text: "Windows (PowerShell)   winget install jedisct1.minisign\nMac (Homebrew)         brew install minisign\nDebian, Ubuntu         sudo apt install minisign" })),
+            h("li", null, h("b", { text: "Make your key, once." }), " It asks for a password: choose a long one and keep it in your password manager.",
+              h("pre", { text: "minisign -G -p library.pub -s library.key" }),
+              "library.key is the secret half. Keep a copy somewhere safe, and never upload or send it: whoever has it and the password can sign files your sites accept. library.pub may be seen by anybody."),
+            h("li", null, h("b", { text: "Tell each site's VM your public key, once." }), " It is the second line of library.pub, and begins with RW.",
+              h("pre", { text: "doas wasp-library.sh key RW..." })),
+            h("li", null, h("b", { text: "Sign the zip you downloaded from the vendor." }), " Only one you got from the vendor's own site, with your own account. Never a \"nulled\" copy: your signature is what the sites go by.",
+              h("pre", { text: "minisign -S -s library.key -m elementor-pro.zip" }),
+              "That makes elementor-pro.zip.minisig beside it. A new version of the plugin is a new file: sign that one too."),
+            h("li", null, h("b", { text: "Drop both files above and upload." }), " The list then says \"signed\". A zip that is already here without a signature: upload the same zip again, with its .minisig."),
+            h("li", null, h("b", { text: "Install it on the site's VM, by name." }), " The VM checks the signature itself, against the key from step 3.",
+              h("pre", { text: "doas wasp-library.sh install elementor-pro" }))),
           h("h3", { text: "Does the vendor publish it?" }),
           h("p", { text: "Seldom. WordPress.org publishes them for its own plugins, which do not need this library. Most paid ones have none: look in your account there or ask their support. If the vendor names one, compare it with yours before you upload." }))]);
     }).catch(k.fail);

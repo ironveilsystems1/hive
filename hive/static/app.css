@@ -286,3 +286,11 @@ details summary { cursor: pointer; }
 .q-top { display: flex; gap: 4px 10px; align-items: center; flex-wrap: wrap; } .q-top b { overflow-wrap: anywhere; } .q-top .btn { margin-left: auto; }
 .sha { display: flex; gap: 8px; align-items: center; margin-top: 6px; } .sha code { font: 12px/1.5 var(--mono); overflow-wrap: anywhere; user-select: all; color: var(--text); }
 .how h3 { font-size: 14px; margin: 18px 0 6px; } .how p { margin-bottom: 10px; } .how pre { overflow-x: auto; }
+
+/* ── 2.6: how to sign ─────────────────────────────────────────────────────── */
+.steps { margin: .6rem 0 1rem; padding-left: 1.4rem; }
+.steps li { margin: 0 0 .9rem; padding-left: .3rem; }
+.steps li::marker { color: var(--accent, #dd9c3f); font-weight: 600; }
+.steps pre { margin: .45rem 0; }
+.sign p { margin: .5rem 0; }
+#how-sign:focus { outline: none; }

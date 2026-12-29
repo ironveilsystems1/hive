@@ -150,7 +150,8 @@ def clean_sig(text):
     if (len(text) > 2000 or len(lines) != 4 or not lines[0].startswith("untrusted comment:")
             or not lines[2].startswith("trusted comment:")
             or not re.fullmatch(r"[A-Za-z0-9+/=]{90,120}", lines[1]) or not re.fullmatch(r"[A-Za-z0-9+/=]{80,100}", lines[3])
-            or not all(c.isprintable() for l in lines for c in l)):
+            # minisign itself puts tabs in the trusted comment (2.6).
+            or not all(c.isprintable() or c == "\t" for l in lines for c in l)):
         raise Refused("that is not a .minisig file")
     return "\n".join(lines) + "\n"
 

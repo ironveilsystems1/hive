@@ -885,7 +885,7 @@ SSH_CIDR=$(_ask_cidr "  Restrict SSH (22) to a CIDR?           (blank = any)  : 
   # The Hive's database is the fleet's history: every report, every alert. Which
   # of this host's backup jobs (Datacenter > Backup) copies it; lib/07 adds the
   # VM to that job once it exists. Presettable: WASP_PVE_BACKUP_JOB=<id>|none.
-  PVE_BACKUP_JOB=""
+  PVE_BACKUP_JOB=""; PVE_BACKUP_COVERED=""
   echo ""
   echo -e "  ${BLD}Proxmox backup: which backup job should copy the Hive?${CL}"
   _PVJ=$(wasp_pve_backup_jobs 2>/dev/null || true)
@@ -903,7 +903,15 @@ SSH_CIDR=$(_ask_cidr "  Restrict SSH (22) to a CIDR?           (blank = any)  : 
     if [[ -n "${WASP_PVE_BACKUP_JOB:-}" ]]; then _c="$WASP_PVE_BACKUP_JOB"
     else read -rp "  Job number (n = no backup job${_def:+, Enter = 1}) : " _c; _c="${_c:-$_def}"; fi
     case "$_c" in
-      ''|n|N|no|none) msg_warn "No Proxmox backup job for the Hive." ;;
+      ''|n|N|no|none)
+        _cov=$(wasp_pve_covering "$_PVJ" "$VMID" | paste -sd, -)
+        if [[ -n "$_cov" ]]; then
+          msg_warn "Job ${_cov} copies every VM on this host, so it copies the Hive too."
+          msg_warn "  To keep it out: exclude VM ${VMID} in Datacenter > Backup."
+        else
+          msg_warn "No Proxmox backup job for the Hive."
+        fi
+        PVE_BACKUP_COVERED="${_cov:+${_cov} (it copies every VM)}"; unset _cov ;;
       *)
         _jid=""
         if [[ "$_c" =~ ^[0-9]+$ ]] && (( _c >= 1 && _c <= _i )); then _jid="${_PVIDS[$_c]}"
@@ -929,7 +937,7 @@ SSH_CIDR=$(_ask_cidr "  Restrict SSH (22) to a CIDR?           (blank = any)  : 
   printf  "  %-18s %s\n"  "Reports from:" "${HIVE_INGEST_CIDR:-any}"
   printf  "  %-18s %s\n"  "Certificate:"  "${HIVE_NAME} (self-signed; VMs pin its key)"
   printf  "  %-18s %s\n"  "Network:"     "${NET_MODE}${VM_STATIC_IP:+ ($VM_STATIC_IP/$VM_PREFIX)}"
-  printf  "  %-18s %s\n"  "Backup job:"  "${PVE_BACKUP_JOB:-none}"
+  printf  "  %-18s %s\n"  "Backup job:"  "${PVE_BACKUP_JOB:-${PVE_BACKUP_COVERED:-none}}"
   echo ""
   read -rp "  Proceed? [Y/n] : " yn
   [[ "${yn:-Y}" =~ ^[Yy] ]] || { echo "Aborted."; _DESTROY_VM=0; exit 0; }

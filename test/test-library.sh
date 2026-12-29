@@ -41,7 +41,10 @@ open(os.path.join(d, "text.zip"), "w").write("not a zip")
 P
 minisign -GW -p "$T/pub" -s "$T/key" >/dev/null 2>&1; minisign -GW -p "$T/pub2" -s "$T/key2" >/dev/null 2>&1
 PUB=$(sed -n 2p "$T/pub")
-for f in acme-2.0 acme-2.10 acme-1.9 bad; do minisign -Sm "$T/z/$f.zip" -s "$T/key" -t "$f" >/dev/null 2>&1 </dev/null; done
+# As the Library page says to, with no comment of our own: minisign then writes one
+# with tabs in it, and until 2.6 the Hive refused every such signature.
+for f in acme-2.0 acme-2.10 acme-1.9 bad; do minisign -S -s "$T/key" -m "$T/z/$f.zip" >/dev/null 2>&1 </dev/null; done
+grep -q "$(printf '\t')" "$T/z/acme-2.10.zip.minisig" || echo "  [note] this minisign writes no tab"
 
 # ── The Hive, with one user and two VMs ──────────────────────────────────────
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')

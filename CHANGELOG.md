@@ -3,6 +3,19 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.6 — How to sign a theme or plugin
+
+- **Fixed: the Hive refused signatures made the ordinary way.** minisign writes tabs into its own
+  comment, and the Hive took a tab for something that does not belong in a `.minisig` file. Only a
+  signature with a comment typed by hand got through. Found by following the new steps on a new VM.
+- **The Library page says how to sign what you upload**, step by step, for Windows, Mac and Linux:
+  get minisign, make a key once, tell each VM, sign, upload both files, install. Choose a zip and the
+  page gives the command with its name in it, ready to copy.
+- **Fixed: the installer said "no Proxmox backup job"** although a job set to "every VM" copies the
+  Hive too, whatever you answer. It says so now.
+- It says what a signature means here: this is the file you got from the vendor. A zip already in
+  the library can be signed later: upload it again with its `.minisig`.
+
 ## 2.5 — One VM cannot fill the Hive
 
 - **Fixed: a VM that was broken into could fill the Hive's disk.** One request had a limit; how

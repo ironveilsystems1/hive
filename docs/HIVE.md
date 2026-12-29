@@ -463,13 +463,19 @@ On your own computer: `Get-FileHash FILE.zip` (Windows PowerShell), `shasum -a 2
 `sha256sum FILE.zip` (Linux). Few vendors publish it. Signing a file you did not write is fine: it
 says this is the file you got from the vendor.
 
-Sign once per file, on your own computer. The secret key never goes to the Hive:
+Sign once per file, on your own computer. The secret key never goes to the Hive. The Library page
+has the steps for Windows, Mac and Linux, and gives the command for the files you chose (2.6).
+Get minisign with `winget install jedisct1.minisign`, `brew install minisign` or
+`sudo apt install minisign`:
 
 ```sh
 minisign -G -p library.pub -s library.key        # once
 minisign -Sm theme.zip -s library.key            # each file; upload both
 doas wasp-library.sh key RW...                   # once on each VM: line 2 of library.pub
 ```
+
+Sign only a file from the vendor's own site, never a "nulled" copy. A file already in the library
+without a signature: upload the same zip again with its `.minisig`.
 
 The VM also refuses an older version than it has, a package whose folder is not the name it
 was offered under, and one its malware rules match. It keeps what it replaces and puts it
