@@ -300,6 +300,7 @@ class WazuhConnector(unittest.TestCase):
                        check=True, capture_output=True)
         cls.seen_auth = []
         seen = cls.seen_auth
+        cls.stat_days = []
 
         class W(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -327,6 +328,16 @@ class WazuhConnector(unittest.TestCase):
                     return self._j({"data": {"affected_items": [{"file": "/etc/passwd", "date": "2026-11-10T01:00:00Z"}]}})
                 if self.path.startswith("/sca/003"):
                     return self._j({"data": {"affected_items": [{"policy_id": "cis_alpine", "pass": 40, "fail": 3, "score": 93}]}})
+                if self.path == "/manager/info":
+                    return self._j({"data": {"affected_items": [{"tz_offset": "-0600"}]}})
+                if self.path.startswith("/manager/stats"):
+                    cls.stat_days.append(self.path[-10:])
+                    return self._j({"data": {"affected_items": [{"hour": 3, "events": 50, "alerts": [
+                        {"sigid": 100120, "level": 13, "times": 2}, {"sigid": 5501, "level": 3, "times": 7},
+                        {"sigid": 1002, "level": 2, "times": 99}]}]}})
+                if self.path.startswith("/rules"):
+                    return self._j({"data": {"affected_items": [
+                        {"id": 100120, "description": "Must-use plugin changed: $(file)"}, {"id": 5501, "description": "Login"}]}})
                 self.send_response(404)
                 self.end_headers()
 
@@ -365,6 +376,21 @@ class WazuhConnector(unittest.TestCase):
         body = json.loads(rows[0]["body"])
         self.assertEqual(body["sca"][0]["score"], 93)
         self.assertEqual(body["fim"][0]["file"], "/etc/passwd")
+
+    def test_manager_view(self):
+        del self.stat_days[:]
+        w, _ = self.connector(self.pin)
+        w.poll_once()
+        v = w.overview
+        self.assertEqual(v["stats_error"], "")
+        # Rows below level 3 are not alerts; the worst rule comes first.
+        self.assertEqual([(x["id"], x["count"]) for x in v["rules"]], [(100120, 4), (5501, 14)])
+        self.assertEqual(v["rules"][0]["text"], "Must-use plugin changed: \u2026")
+        self.assertEqual((v["hours"][-1]["high"], v["hours"][-1]["low"]), (2, 7))
+        # Its days are asked for by its own clock.
+        here = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 6 * 3600))
+        self.assertEqual(self.stat_days[-1], here)
+        self.assertEqual(len(v["agents"]), 2)
 
     def test_wrong_pin_sends_no_password(self):
         del self.seen_auth[:]

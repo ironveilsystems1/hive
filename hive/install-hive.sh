@@ -79,7 +79,7 @@ say() { printf '  %s\n' "$*"; }
 # ── 1. Packages ──────────────────────────────────────────────────────────────
 say "Installing packages…"
 apk add --no-cache python3 openssl nftables minisign logrotate >/dev/null
-apk add --no-cache qrencode >/dev/null 2>&1 || say "(qrencode unavailable: authenticator setup will show the secret as text)"
+apk add --no-cache libqrencode-tools >/dev/null 2>&1 || say "(qrencode unavailable: authenticator setup will show the secret as text)"
 python3 -c 'import sqlite3, ssl' || { echo "python3 lacks sqlite3 or ssl." >&2; exit 1; }
 
 # ── 2. Verify what is about to be installed ──────────────────────────────────

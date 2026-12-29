@@ -1,0 +1,103 @@
+# WASP-Hive checks: the same suite a release is signed after, on every push and
+# pull request.
+#
+# What this does NOT do: sign. The minisign key stays offline with the release
+# owner. Every Hive verifies its files against the key pinned in install.sh, so
+# a key held by CI would let anyone who compromised CI ship a "verified" Hive.
+# CI only checks a signature that is already there.
+name: checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    name: Full suite (Ubuntu, with BusyBox), WASP's reporter end to end
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3 openssl curl jq nftables busybox minisign
+      # The reporter half lives in WASP (public): test-hive-report.sh runs WASP's
+      # wasp-hive-report.sh against this repository's server.
+      - name: WASP, for the reporter
+        run: git clone --quiet --depth 1 https://github.com/ironveilsystems1/WASP.git "$RUNNER_TEMP/wasp"
+      - name: test/run-all-checks.sh
+        run: |
+          rc=0
+          out=$(sudo env WASP_TEST_WASP="$RUNNER_TEMP/wasp" BUSYBOX="$(command -v busybox)" bash test/run-all-checks.sh 2>&1) || rc=$?
+          printf '%s\n' "$out"
+          if printf '%s' "$out" | grep -q SKIPPED; then echo "::error::a test skipped"; exit 1; fi
+          exit "$rc"
+
+  alpine:
+    name: The Hive's own code on Alpine 3.25 (BusyBox, python3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: alpine:3.25
+    steps:
+      - name: Tools
+        run: apk add --no-cache bash git python3 openssl curl jq nftables
+      - uses: actions/checkout@v7
+      - name: install-hive.sh parses under BusyBox sh; the server's tests
+        run: |
+          sh -n hive/install-hive.sh
+          python3 -m py_compile hive/*.py
+          python3 test/test-hive.py
+          python3 test/test-linkcheck.py
+
+  base-image:
+    # The disk image install.sh builds, built here with the same options
+    # (lib/alpine-image.sh) and booted under QEMU's SeaBIOS, as on a Proxmox
+    # host, to a login prompt on the serial console.
+    name: Base image builds and boots (Alpine, SeaBIOS)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install QEMU and the image builder's tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-utils qemu-system-x86 rsync fdisk e2fsprogs
+      - name: test/ci-boot-alpine-image.sh
+        run: sudo bash test/ci-boot-alpine-image.sh
+
+  signature:
+    name: Release signature
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install minisign
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+      - name: Verify MANIFEST.sha256 against the key in install.sh, then every file
+        run: |
+          [ -f MANIFEST.sha256.minisig ] || { echo "::error::no MANIFEST.sha256.minisig: this release is not signed"; exit 1; }
+          # shellcheck disable=SC2016 # the $ is literal: it matches install.sh's text
+          PUB=$(sed -n 's/^WASP_PUBKEY="\${WASP_PUBKEY:-\(RW[^}]*\)}".*/\1/p' install.sh)
+          [ -n "$PUB" ] || { echo "::error::no WASP_PUBKEY in install.sh"; exit 1; }
+          minisign -Vm MANIFEST.sha256 -P "$PUB"
+          sha256sum -c --quiet MANIFEST.sha256
+      - name: The signed manifest covers every file the release ships (install.sh, lib/, hive/)
+        run: |
+          { printf '%s\n' install.sh; find lib hive -type f ! -path '*/__pycache__/*' | LC_ALL=C sort; } > /tmp/shipped
+          awk '{ p = $2; sub(/^\*/, "", p); print p }' MANIFEST.sha256 | LC_ALL=C sort > /tmp/listed
+          LC_ALL=C sort /tmp/shipped -o /tmp/shipped
+          cmp -s /tmp/shipped /tmp/listed || { comm -3 /tmp/shipped /tmp/listed; exit 1; }
+          echo "The signed manifest covers all $(wc -l < /tmp/listed) shipped files."

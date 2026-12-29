@@ -3,6 +3,27 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.1 — What the first real install taught
+
+2.0 was installed on a real Proxmox host, with a real WASP VM and a real Wazuh manager. It
+works; these did not, or could be better.
+
+- **Fixed: the authenticator's QR code never appeared.** Alpine's package is
+  `libqrencode-tools`. The key to type was always shown.
+- **Fixed: the installer said "No backup jobs on this host"** when there were some. The file
+  that reads them was missing from the release.
+- **Fixed: the Wazuh page asked for the wrong day** in the evening when the manager's clock
+  is not on UTC. It now asks the manager which time zone it keeps.
+- Rule names no longer show Wazuh's placeholders, such as `$(file)`.
+- **The root password can come from a file** (`WASP_ROOT_PASS_FILE`, mode 600) for an install
+  without questions.
+- The installer lists guests quickly on a host with many, leaves Proxmox's own firewall
+  bridges out of the bridge question, accepts the post-quantum SSH key type of OpenSSH 10.6,
+  and warns when the host's kernel is open to CVE-2026-98432.
+- It no longer calls the console read-only: since 2.0 the library can be written to.
+- docs/HIVE.md says what the "read-only" Wazuh user can still read, and why its password file
+  must stay private.
+
 ## 2.0 — Attacks, flaws, Wazuh, and a library
 
 Needs WASP 10.80 on the VMs for the new pages; older ones go on reporting as before.
@@ -20,7 +41,6 @@ Needs WASP 10.80 on the VMs for the new pages; older ones go on reporting as bef
   type, and not this server: a Hive that is broken into cannot put code on a site. Each
   upload needs a fresh authenticator code. This is the first thing the web page can write.
 - Attacks are kept for 30 days in a table of their own, each once, whichever VM sends it.
-- **Installed on a real Proxmox host for the first time.**
 
 ## 1.0 — WASP Hive in its own repository, with its own installer
 

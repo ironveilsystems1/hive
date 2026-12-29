@@ -714,8 +714,12 @@ class Wazuh:
                 "files": [], "hours": [], "rules": [], "levels": {}, "stats_error": ""}
         try:
             now, counts, hours = time.time(), {}, {}
+            # Its days are days where it stands, not here.
+            info = (self._req("GET", "/manager/info", token=tok)["data"]["affected_items"] or [{}])[0]
+            z = re.fullmatch(r"([+-])(\d\d):?(\d\d)", str(info.get("tz_offset", "")))
+            off = (int(z.group(2)) * 3600 + int(z.group(3)) * 60) * (-1 if z.group(1) == "-" else 1) if z else 0
             for back in (1, 0):
-                day = time.strftime("%Y-%m-%d", time.localtime(now - back * 86400))
+                day = time.strftime("%Y-%m-%d", time.gmtime(now + off - back * 86400))
                 try:
                     items = self._req("GET", "/manager/stats?date=" + day, token=tok)["data"]["affected_items"]
                 except RuntimeError as e:
@@ -739,7 +743,7 @@ class Wazuh:
             names = {}
             if top:
                 got = self._req("GET", "/rules?limit=100&rule_ids=" + ",".join(str(k) for k, _ in top), token=tok)["data"]["affected_items"]
-                names = {int(r["id"]): r.get("description", "") for r in got}
+                names = {int(r["id"]): re.sub(r"\s*\$\([^)]*\)", " …", r.get("description", "")) for r in got}
             view["rules"] = [{"id": k, "level": lv, "count": n, "text": names.get(k, "")} for k, (lv, n) in top]
         except Exception as e:  # noqa: BLE001 -- shown on the page; the agents are still worth having
             view["stats_error"] = str(e)[:200]

@@ -18,8 +18,8 @@
 # VM-building parts here (lib/) began as copies of WASP's and are kept in step
 # by hand where a fix applies to both.
 #
-# The repository is private, so there is no curl-one-liner: copy the release
-# to the host (scp) and run it from its directory.
+# There is no curl-one-liner: put the release on the host and run it from its
+# directory, so that what runs is what was signed.
 # =============================================================================
 set -e
 
@@ -68,12 +68,12 @@ fi
 # that is silently wrong is worse than one that carries less information.
 #
 # If a build stamp is wanted again later, generate it rather than typing it.
-WASP_RELEASE="2.0"
-WASP_VERSION="2.0"
+WASP_RELEASE="2.1"
+WASP_VERSION="2.1"
 # One line, this release only (10.45): validate-wordpress.sh prints it under
 # its header, and it used to carry every release back to 10.12. CHANGELOG.md
 # holds the history.
-WASP_VERSION_NOTE="2.0: an attack map, blocks, known flaws per site, a page for Wazuh, and a library of themes and plugins the VMs can fetch"
+WASP_VERSION_NOTE="2.1: what the first install on a real Proxmox host taught: the QR code, backup jobs, the SIEM's own clock"
 
 # Persist a durable record that this install skipped signature verification.
 # validate-wordpress.sh and wasp-testreport.sh surface it, so an unverified

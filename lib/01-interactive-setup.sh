@@ -8,7 +8,7 @@
 # ── Interactive setup ─────────────────────────────────────────────────────────
 clear
 # ── What is being built ──────────────────────────────────────────────────────
-# A WASP Hive: the read-only fleet console WASP VMs report to (docs/HIVE.md).
+# A WASP Hive: the fleet console WASP VMs report to (docs/HIVE.md).
 # install.sh sets WASP_ROLE=hive; it stays a variable because lib/ shares
 # its shape with WASP's installer, where the same files build WordPress VMs.
 WASP_ROLE="hive"
@@ -21,8 +21,8 @@ WASP_ROLE="hive"
   echo    "  Alpine (auto) + Python standard library + nftables. No containers."
   echo    "  ${CORES} CPU · ${RAM} MB · ${DISK}"
   echo ""
-  echo -e "  ${YW}Read-only. WASP VMs push a report to it every 15 minutes over TLS${CL}"
-  echo -e "  ${YW}pinned to its own key. It never connects to them and holds no${CL}"
+  echo -e "  ${YW}WASP VMs push a report to it every 15 minutes, and attacks every 2${CL}"
+  echo -e "  ${YW}over TLS pinned to its key. It never connects to them and holds no${CL}"
   echo -e "  ${YW}credential that could. Dashboard sign-in: password + authenticator.${CL}"
   echo ""
 }
@@ -66,6 +66,12 @@ echo -e "  ${YW}  hypervisor login — treat it as a hypervisor-tier secret, not
 echo -e "  ${YW}  throwaway you will never type again.${CL}"
 _sec_note
 ROOT_PASS=""
+# Presettable (2.0): the first line of a file only root can read.
+if [[ -n "${WASP_ROOT_PASS_FILE:-}" ]]; then
+  if [[ -r "$WASP_ROOT_PASS_FILE" && "$(stat -c %a "$WASP_ROOT_PASS_FILE")" =~ ^[46]00$ ]]; then
+    ROOT_PASS=$(head -1 "$WASP_ROOT_PASS_FILE"); [[ -n "$ROOT_PASS" ]] && msg_ok "Console password read from ${WASP_ROOT_PASS_FILE}"
+  else msg_warn "WASP_ROOT_PASS_FILE is not used: it must be readable by root alone (chmod 600)"; fi
+fi
 while [[ -z "$ROOT_PASS" ]]; do
   read -rsp "  Root password for the VM : " p1; echo
   read -rsp "  Confirm                  : " p2; echo
@@ -844,7 +850,7 @@ SSH_CIDR=$(_ask_cidr "  Restrict SSH (22) to a CIDR?           (blank = any)  : 
   DEPLOYMENT_PROFILE="production"
   echo ""
   echo -e "  ${BLD}Who may open the dashboard?${CL}"
-  echo -e "  ${YW}Your admin network. The dashboard is read-only and needs a password${CL}"
+  echo -e "  ${YW}Your admin network. The dashboard needs a password${CL}"
   echo -e "  ${YW}and an authenticator code, and it shows every client's weak spots:${CL}"
   echo -e "  ${YW}narrow this to where your staff work from. Blank = the SSH range above.${CL}"
   HIVE_DASHBOARD_CIDR=$(_ask_cidr "  Dashboard CIDR(s)                       (blank = SSH range) : ")

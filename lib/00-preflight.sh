@@ -117,7 +117,8 @@ _storage_exists() { [ -n "$1" ] && _pve_storages | awk '{print $1}' | grep -qxF 
 
 _pve_bridges() {    # bridge names on this host
   if command -v ip >/dev/null 2>&1; then
-    ip -o link show type bridge 2>/dev/null | awk -F': ' '{print $2}' | sed 's/@.*//'
+    ip -o link show type bridge 2>/dev/null | awk -F': ' '{print $2}' | sed 's/@.*//' \
+      | grep -vE '^fwbr[0-9]+i[0-9]+$'     # Proxmox's own, one for each firewalled NIC
   fi
   # /etc/network/interfaces is the authority for a bridge that is defined but
   # not currently up, which `ip` would not list.
@@ -140,17 +141,15 @@ _bridge_is_vlan_aware() {   # 0 = aware
 }
 
 _guest_net_lines() {   # every guest NIC config line, both VMs and containers
-  local id
-  if command -v qm >/dev/null 2>&1; then
-    qm list 2>/dev/null | awk 'NR>1 && $1 ~ /^[0-9]+$/ {print $1}' | while read -r id; do
-      qm config "$id" 2>/dev/null | grep -E '^net[0-9]+:'
-    done
-  fi
-  if command -v pct >/dev/null 2>&1; then
-    pct list 2>/dev/null | awk 'NR>1 && $1 ~ /^[0-9]+$/ {print $1}' | while read -r id; do
-      pct config "$id" 2>/dev/null | grep -E '^net[0-9]+:'
-    done
-  fi
+  # From the config files, not `qm config` for each guest (10.61): that starts
+  # Perl every time, 1.9 s on a real host. With 24 guests, asked four times over,
+  # the installer sat silent for two and a half minutes. Snapshots are the
+  # [sections] after the live config, and are not in use.
+  local f d="${WASP_PVE_DIR:-/etc/pve}"
+  for f in "$d"/qemu-server/*.conf "$d"/lxc/*.conf; do
+    [ -r "$f" ] && awk '/^\[/ {exit} /^net[0-9]+:/' "$f"
+  done
+  return 0
 }
 _vlan_tags_in_use() {
   _guest_net_lines | sed -n 's/.*[,:= ]tag=\([0-9]*\).*/\1/p' | sort -n -u
@@ -329,7 +328,7 @@ _ssh_key_kind() {
   # Find the first field that is a known key type; everything before it is
   # options. Note sk-* are FIDO/U2F resident keys and are entirely valid here.
   type=$(printf '%s' "$body" | tr ' \t' '\n\n' | grep -m1 -xE \
-    'ssh-ed25519|ssh-rsa|ssh-dss|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com')
+    'ssh-ed25519|ssh-mldsa44-ed25519|ssh-rsa|ssh-dss|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com')
   if [ -z "$type" ]; then printf 'unknown'; return 0; fi
   # The field after the type must be a base64 blob of plausible length. A
   # truncated paste — the single most common real failure, from a terminal
@@ -424,6 +423,21 @@ command -v qm        &>/dev/null || msg_error "'qm' not found."
 command -v qemu-nbd  &>/dev/null || msg_error "'qemu-nbd' not found — apt install qemu-utils"
 command -v qemu-img  &>/dev/null || msg_error "'qemu-img' not found — apt install qemu-utils"
 command -v openssl   &>/dev/null || msg_error "'openssl' not found."
+
+# The host's own kernel (2.1). CVE-2026-98432 is remote code execution through
+# any open TCP port, and nothing inside a VM can patch what is under it. Proxmox
+# fixed it in 7.0.14-25-pve; the 6.x kernels of Proxmox VE 8 get no fix. A
+# warning: the operator plans the host's restart, not this installer.
+_host_kernel_open() { # yes when a Proxmox kernel is older than the fixed one
+  case "$1" in *-pve) ;; *) echo no; return ;; esac
+  printf '%s\n' "$1" | awk -F'[.-]' '{ v = $1 * 1e9 + $2 * 1e6 + $3 * 1e3 + $4; print (v < 7000014025 ? "yes" : "no") }'
+}
+if [[ "$(_host_kernel_open "$(uname -r)")" == yes ]]; then
+  msg_warn "This Proxmox host runs kernel $(uname -r), open to CVE-2026-98432:"
+  msg_warn "  remote code execution through any TCP port it listens on (8006, 22)."
+  msg_warn "  Fixed in 7.0.14-25-pve. Update the host, then restart it. Proxmox VE 8"
+  msg_warn "  has no fixed kernel: move to 9. Until then keep the host off open networks."
+fi
 # The image builder (lib/vendor/alpine-make-vm-image) also needs these. All
 # are on a stock Proxmox host; a missing one is named here rather than ten
 # lines into a half-built image.

@@ -14,13 +14,15 @@ no credential that could. The full guide is [docs/HIVE.md](docs/HIVE.md).
 
 ![The fleet view](docs/hive-fleet.png)
 
+![The attack map, with made-up sites and documentation addresses](docs/hive-attacks.png)
+
 ## Install
 
 On the Proxmox host, as root, from a signed release:
 
 ```sh
-scp wasp-hive-2.0.tar.gz root@pve:/root/     # from your workstation
-tar -xzf wasp-hive-2.0.tar.gz && cd wasp-hive-2.0
+scp wasp-hive-2.1.tar.gz root@pve:/root/     # from your workstation
+tar -xzf wasp-hive-2.1.tar.gz && cd wasp-hive-2.1
 apt install -y minisign                       # if the host lacks it
 ./install.sh
 ```
@@ -64,7 +66,7 @@ Signed with the same minisign key as WASP (`WASP_PUBKEY` in `install.sh`;
 also published at `minisign._wasp.ironveil.systems`). Check a download:
 
 ```sh
-minisign -Vm wasp-hive-2.0.tar.gz -P <key from install.sh>
+minisign -Vm wasp-hive-2.1.tar.gz -P <key from install.sh>
 ```
 
 ## Licence

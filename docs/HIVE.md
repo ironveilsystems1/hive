@@ -400,6 +400,10 @@ a new authenticator code, even for somebody signed in. `hive-admin audit` lists 
 
 ## Wazuh (optional)
 
+**Read-only is not harmless.** Wazuh's `agent:read` also covers `GET /agents/ID/key`, the key an
+agent signs in with. Whoever takes over the Hive could read it and send the manager false
+events in that machine's name. So let nothing but the Hive reach port 55000.
+
 If you run a Wazuh manager, the Hive can show, beside WASP's own data, what
 the manager says about each VM:
 
@@ -415,7 +419,7 @@ Create a Wazuh API user with a read-only role (actions `agent:read`, `syscheck:r
 `sca:read`, and `rules:read` and `manager:read` for the Wazuh page), then in `/etc/wasp-hive/hive.conf`:
 
 ```
-WAZUH_URL=https://wazuh.mgmt.lan:55000
+WAZUH_URL=https://wazuh.mgmt.lan:55000        # siem-hive.sh setup on the manager prints these
 WAZUH_USER=hive-ro
 WAZUH_PASSWORD_FILE=/etc/wasp-hive/wazuh.password     # root:hive 0640
 WAZUH_CERT_SHA256=<sha256 of the manager's certificate, hex>
@@ -584,12 +588,8 @@ On the Hive: `/opt/wasp-hive/`, `/etc/wasp-hive/{hive.conf,hive.key,hive.crt}`,
 
 ### Not yet tested live
 
-- **`install-hive.sh` on a real Alpine VM, and install.sh on a real Proxmox
-  host.** Their parts were each checked: the nftables rulesets with `nft -c`,
-  the certificate with its SAN, the signature-key extraction, a BusyBox parse,
-  and the staging and first-boot launcher in `test/test-installer.sh`. The
-  prompts in lib/01 are syntax-checked only.
-- **The Wazuh connector**, against a real manager (see above).
+- **The library with a VM that is not a test.** Uploading, signing, checking and installing
+  run in `test/test-library.sh` against this server and WASP's own script.
 - **The link check against the real services.** Cloudflare's DNS-over-HTTPS
   and the registries' RDAP answers were stood in with their documented JSON
   shapes; the page fetching ran against a real local web server. A Hive with
