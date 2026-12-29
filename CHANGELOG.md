@@ -1,0 +1,50 @@
+# Changelog
+
+WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
+in WASP's CHANGELOG up to 10.50).
+
+## 2.0 — Attacks, flaws, Wazuh, and a library
+
+Needs WASP 10.80 on the VMs for the new pages; older ones go on reporting as before.
+
+- **New: Attacks.** A world map that replays the last hour, day, week or month and shows a
+  new attack when it arrives, about two minutes after it happened. Countries, what was
+  tried, on which site and through which network; full screen for a wall. Below it, every
+  address your own CrowdSec blocks now, why, and until when.
+- **New: Flaws.** Every known vulnerability on every site in one place, by site or by flaw,
+  with the version that fixes it; the server under the site as well, not only WordPress.
+- **New: Wazuh.** Which machines report, alerts by hour, which rules fired and which files
+  changed last, from the same read-only connection. A machine need not be a WASP VM.
+- **New: a library of themes and plugins** WordPress.org does not have. Upload once; each
+  VM fetches it with `wasp-library.sh`. The VM trusts your signature, or a SHA-256 you
+  type, and not this server: a Hive that is broken into cannot put code on a site. Each
+  upload needs a fresh authenticator code. This is the first thing the web page can write.
+- Attacks are kept for 30 days in a table of their own, each once, whichever VM sends it.
+- **Installed on a real Proxmox host for the first time.**
+
+## 1.0 — WASP Hive in its own repository, with its own installer
+
+- **The Hive is its own project.** Until now it lived in WASP's repository and
+  was built by WASP's installer ("2) A WASP Hive"). WASP 10.51 removes it from
+  WASP; everything the Hive needs is here.
+- **Its own Proxmox installer.** `install.sh` and `lib/` began as WASP's VM
+  builder, cut to the Hive: the same VM, disk, storage, bridge, VLAN, network
+  and SSH-key questions and checks, Alpine 3.25 built from Alpine's packages,
+  the Hive's ruleset written onto the disk, the release staged for
+  `install-hive.sh` on first boot. None of the WordPress parts remain
+  (`test/check-no-wordpress.py`).
+  - **New: the Proxmox backup job.** The installer asks which of the host's
+    backup jobs copies the Hive and adds the VM to it: the Hive's database is
+    the fleet's history.
+  - Run from the unpacked release: the repository is private, so there is no
+    curl one-liner and nothing is fetched.
+  - The admin credentials file is `/root/.hive-admin-credentials`.
+- **Signed like WASP**, with the same key: the manifest covers install.sh,
+  lib/ and hive/. `install-hive.sh` reads the key from `install.sh` as before.
+- **Tests:** the server and the compliance engine (`test-hive.py`), the link
+  check (`test-linkcheck.py`), the installer's host side
+  (`test-installer.sh`), the image builder (`test-alpine-image.sh`, and the
+  QEMU boot in CI), and WASP's reporter end to end against this server
+  (`test-hive-report.sh`, the same file as in WASP; CI fetches public WASP).
+- **Not yet run on a real Proxmox host** from this repository. Its parts are
+  WASP 10.50's, which built Hives the same way; the first install is the proof.
