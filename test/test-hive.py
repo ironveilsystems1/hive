@@ -359,6 +359,18 @@ class Http(unittest.TestCase):
         self.assertEqual(self.change(ck, "reset", {"name": "ann", "what": "both"})[0], 404)
         self.hive.fails.clear()
 
+    def test_attacks_say_who_is_missing(self):
+        with self.hive.store.conn() as c:
+            c.execute("DELETE FROM reports WHERE node='n1'")
+        ck = self.cookie(self.login()[0])
+        get = lambda: json.loads(self.req("GET", "/api/v1/attacks", headers=ck)[1])["blind"]
+        self.assertEqual(get(), [["n1", "silent"]])
+        self.ingest({"schema": 1, "sent_at": int(time.time()), "crowdsec": {"attacks_state": "ok", "lapi_ok": True}})
+        self.assertEqual(get(), [])
+        time.sleep(1.1)
+        self.ingest({"schema": 1, "sent_at": int(time.time()), "crowdsec": {"attacks_state": "failed", "lapi_ok": True}})
+        self.assertEqual(get(), [["n1", "failed"]])
+
     def test_setup_is_throttled(self):
         self.hive.fails.clear()
         for _ in range(5):

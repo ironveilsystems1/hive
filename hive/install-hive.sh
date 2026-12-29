@@ -88,7 +88,7 @@ PUBKEY=${PUBKEY_ARG:-$(sed -n 's/^WASP_PUBKEY="\${WASP_PUBKEY:-\([^}]*\)}".*/\1/
 if [ -r "$REL/MANIFEST.sha256" ] && [ -r "$REL/MANIFEST.sha256.minisig" ] && [ -n "$PUBKEY" ]; then
   minisign -Vqm "$REL/MANIFEST.sha256" -P "$PUBKEY" \
     || { echo "  RELEASE SIGNATURE INVALID. Not installing." >&2; exit 1; }
-  ( cd "$REL" && grep '  hive/' MANIFEST.sha256 | sha256sum -c --quiet ) \
+  ( cd "$REL" && grep '  hive/' MANIFEST.sha256 | sha256sum -c >/dev/null 2>&1 ) \
     || { echo "  hive/ files do not match the signed manifest. Not installing." >&2; exit 1; }
   grep -q '  hive/hive_server.py$' "$REL/MANIFEST.sha256" \
     || { echo "  The signed manifest does not cover hive/. Not installing." >&2; exit 1; }

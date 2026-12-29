@@ -68,12 +68,12 @@ fi
 # that is silently wrong is worse than one that carries less information.
 #
 # If a build stamp is wanted again later, generate it rather than typing it.
-WASP_RELEASE="2.2"
-WASP_VERSION="2.2"
+WASP_RELEASE="2.3"
+WASP_VERSION="2.3"
 # One line, this release only (10.45): validate-wordpress.sh prints it under
 # its header, and it used to carry every release back to 10.12. CHANGELOG.md
 # holds the history.
-WASP_VERSION_NOTE="2.2: a Users page: add people, let them set their own password and authenticator, require new ones"
+WASP_VERSION_NOTE="2.3: a signed release installs on Alpine; the map says which VMs are missing from it"
 
 # Persist a durable record that this install skipped signature verification.
 # validate-wordpress.sh and wasp-testreport.sh surface it, so an unverified

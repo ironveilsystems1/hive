@@ -1115,6 +1115,16 @@ def make_handler(hive):
                 step = max(1, hours * 3600 // 96)
                 bars = dict(c.execute("SELECT (at-?)/?, COUNT(*) FROM attacks WHERE at>=? GROUP BY 1", (cut, step, cut)).fetchall())
                 out["bars"] = [bars.get(i, 0) for i in range(96)]
+                # An empty map and a VM that could not look are not the same (2.3).
+                out["blind"] = []
+                for n in c.execute("SELECT name FROM nodes WHERE revoked=0 ORDER BY name").fetchall():
+                    r = hive.latest(c, n["name"])
+                    cs = (json.loads(r["body"]).get("crowdsec") or {}) if r else {}
+                    st = "silent" if not r or now - r["received_at"] > int(cfg["STALE_MINUTES"]) * 60 else \
+                        "failed" if cs.get("attacks_state") == "failed" or cs.get("lapi_ok") is False else \
+                        "cut" if cs.get("attacks_state") == "cut" else ""
+                    if st:
+                        out["blind"].append([n["name"], st])
             return out
 
         def blocks(self, now):

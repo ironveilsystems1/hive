@@ -95,6 +95,8 @@ window.HIVE_PAGES = function (k) {
           site ? h("button", { type: "button", class: "btn ghost", text: "Only " + site + "  ✕", onclick: function () { site = ""; k.route(); } }) : null,
           h("button", { type: "button", class: "btn ghost", text: "Full screen", onclick: function () { if (document.fullscreenElement) document.exitFullscreen(); else if (wall.requestFullscreen) wall.requestFullscreen(); } }))),
         wall,
+        // No attacks and "could not look" must not look the same.
+        d.blind && d.blind.length ? h("p", { class: "note meh", text: "Not in the picture: " + d.blind.map(function (b) { return b[0] + " (" + ({ silent: "no recent report", failed: "cannot ask its CrowdSec", cut: "more than it could send" }[b[1]] || b[1]) + ")"; }).join(", ") + "." }) : null,
         h("div", { class: "grid four" },
           k.panel("From", "span-3", bars(d.countries.slice(0, 10), country)),
           k.panel("What they tried", "span-3", bars(d.kinds.slice(0, 10), short)),

@@ -3,6 +3,16 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.3 — A signed release installs on Alpine
+
+- **Fixed: `install-hive.sh` refused every signed release.** It used an option of `sha256sum`
+  that Alpine's does not have, and took the error for a changed file. A new Hive from 2.0, 2.1
+  or 2.2 stops at its first start for that reason. An unsigned test build skips that step, which
+  is how it went unseen; the test now runs it with Alpine's own tools.
+- **The Attacks page names the VMs that are not in the picture**: no recent report, or no answer
+  from their CrowdSec. An empty map could mean either.
+- Made for WASP 10.81, where a site's VM sends only the attacks on its own site.
+
 ## 2.2 — Users
 
 - **New: a Users page**, for administrators. Add somebody and pass on a setup code; they choose

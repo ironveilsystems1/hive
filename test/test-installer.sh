@@ -86,6 +86,20 @@ for _bad in "--ingest-cidr 10.0.0.0/8;reboot" "--ssh-cidr 10.0.0.0/8,,10.1.0.0/1
   [ "$_rc" = 2 ] && _p "install-hive.sh refuses: ${_bad}" || _f "accepted: ${_bad}" "rc=$_rc $_o"
 done
 
+# ── the signature and the files, with Alpine's own tools (2.3) ──
+# 2.0 to 2.2 refused every signed release on Alpine: BusyBox's sha256sum has no
+# --quiet. It was only ever run for real unsigned, which skips this part.
+BBX="${BUSYBOX:-$(command -v busybox 2>/dev/null || true)}"
+if [ -n "$BBX" ] && command -v minisign >/dev/null; then
+  mkdir -p "$T/v/hive" "$T/vb"; for a in sh sha256sum grep sed head; do ln -sf "$BBX" "$T/vb/$a"; done; ln -sf "$(command -v minisign)" "$T/vb/minisign"
+  minisign -G -W -f -p "$T/v.pub" -s "$T/v.key" >/dev/null 2>&1
+  echo server > "$T/v/hive/hive_server.py"; ( cd "$T/v" && sha256sum hive/hive_server.py > MANIFEST.sha256 && minisign -Sm MANIFEST.sha256 -s "$T/v.key" >/dev/null 2>&1 )
+  { echo 'say() { echo "$*"; }; UNVERIFIED=0'; sed -n '/^if \[ -r "\$REL\/MANIFEST.sha256" \]/,/^fi$/p' "$REPO/hive/install-hive.sh"; } > "$T/verify.sh"
+  _vf() { env PATH="$T/vb" REL="$T/v" PUBKEY="$(sed -n 2p "$T/v.pub")" "$BBX" sh "$T/verify.sh" 2>&1; }
+  _o=$(_vf) && printf '%s' "$_o" | grep -q 'verified' && _p "a signed release is accepted with BusyBox's tools" || _f "signed release on Alpine" "$_o"
+  echo changed > "$T/v/hive/hive_server.py"; _o=$(_vf) && _f "a changed file was installed" "$_o" || _p "...and one with a changed file is refused"
+else echo "  [SKIP] BusyBox or minisign is not here"; fi
+
 # ── lib/07 notes ──
 _n=$(bash -c 'WASP_ROLE=hive HN=wasp-hive HIVE_NAME=hive.mgmt.lan ADMIN_USER=hiveadmin VM_IP=192.0.2.7 ALPINE_VER=3.22 WASP_VERSION=10.13
               eval "$(sed -n "/^_wasp_hive_notes() {/,/^}/p; /^_wasp_vm_notes() {/,/^}/p" "$1/lib/07-vm-create-and-start.sh")"; _wasp_vm_notes' _ "$REPO" 2>&1)
