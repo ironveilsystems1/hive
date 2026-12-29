@@ -3,6 +3,31 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.10 — A hundred sites on one screen
+
+- **Fleet: clients first.** From 21 sites on, one line per client with its worst site and why, trouble on
+  top; a click opens that client's sites. Tiles, clients or a plain list of sites is a button, and
+  remembered. Smaller fleets keep their tiles.
+- **A map of the fleet**, one hexagon a site, grouped by client. The state is a mark as well as a colour.
+- **Flaws: what several servers share is listed once**, with the sites it is on. WASP servers run the same
+  images, so 100 sites were 112 screens of the same lines; now it is two or three. The numbers on top count
+  each flaw once. `/api/v1/vulns` has `nodes` (a list) in place of `node`.
+- **Compliance by client**: the lowest scores first, then every control for one client at a time. The
+  names of the controls stay in place while the sites scroll by.
+- **A year of history in less room than 90 days took.** Every report for 7 days, one an hour to 30 days, one a
+  day after that. The worst report of its hour or day is the one that stays. A site's page shows 30 days
+  or 1 year. An existing Hive keeps its `RETENTION_DAYS`; raise it to 365 for the year.
+- **Attack map: several locations.** `PLACES` in `hive.conf` says which VMs run where; each location has its
+  point on the map and its number, and an attack is drawn to the one it hit. Before, all of them went to `HOME`.
+- **Phones:** no page is wider than the screen, and the fleet reads as cards.
+- Contains 2.9.
+
+## 2.9 — A light that stays on the page
+
+- **Fixed: a scroll bar that came and went under every page.** The light that runs along the top line slid
+  past the right edge and waited there, so the page was 160 pixels too wide for more than half the
+  time. It moves inside the line now and looks the same.
+
 ## 2.8 — Refused is not "seen"
 
 - **Fixed: the attack log called refused requests "seen".** CrowdSec's web firewall answers a request

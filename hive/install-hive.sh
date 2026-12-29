@@ -130,7 +130,7 @@ DASHBOARD_CIDRS=${DASH_CIDR}
 INGEST_CIDRS=${INGEST_CIDR}
 # A VM is "stale" after this long without a report (they send every 15 min).
 STALE_MINUTES=45
-RETENTION_DAYS=90
+RETENTION_DAYS=365
 SESSION_HOURS=8
 # Optional, read-only Wazuh manager API. See docs/HIVE.md.
 WAZUH_URL=
@@ -148,6 +148,10 @@ LINKCHECK_PER_HOUR=60
 # The attack map: where your servers are, as latitude,longitude,name. Without it
 # the map shows where attacks come from and draws no lines.  HOME=41.88,-87.63,Chicago
 HOME=
+# Servers in more than one location: latitude,longitude,name: the VMs there, with a
+# ";" between locations. VMs by name (* works) or by the network they report from.
+# The rest are at HOME.  PLACES=33.45,-112.07,Phoenix: phx-* 10.40.0.0/16; 51.5,-0.12,London: ldn-*
+PLACES=
 # How long the attacks are kept here. CrowdSec itself forgets after days, and its
 # website after 500 a month.
 ATTACK_DAYS=365

@@ -29,6 +29,7 @@ import fnmatch
 import hashlib
 import hmac
 import http.server
+import ipaddress
 import json
 import os
 import re
@@ -56,7 +57,11 @@ DEFAULTS = {
     "STATIC_DIR": os.path.join(HERE, "static"),
     "COMPLIANCE": os.path.join(HERE, "compliance.json"),
     "STALE_MINUTES": "45",
-    "RETENTION_DAYS": "90",
+    "RETENTION_DAYS": "365",
+    # 2.10: a report every 15 minutes is worth keeping for days, not for a year.
+    # After this many days one an hour stays, then one a day: always the worst.
+    "REPORTS_ALL_DAYS": "7",
+    "REPORTS_HOURLY_DAYS": "30",
     "SESSION_HOURS": "8",
     "MAX_REPORT_BYTES": "524288",
     "DASHBOARD_CIDRS": "",         # empty = anywhere the firewall allows
@@ -76,6 +81,9 @@ DEFAULTS = {
     "LINKCHECK_PER_HOUR": "60",     # at most this many domains an hour, fleet-wide
     # 2.0: the attack map. Where your servers are: latitude, longitude, a name.
     "HOME": "",
+    # 2.10: more than one location. Each is "latitude,longitude,name: which VMs",
+    # apart by ";". Which VMs: node names, * works, or the network they report from.
+    "PLACES": "",
     "ATTACK_DAYS": "365",
     # 2.5: what one VM may make the Hive store. A site that was broken into has
     # its token, and could otherwise fill this disk and stop every report.
@@ -599,9 +607,47 @@ def store_attacks(c, node, rep, now, cfg=DEFAULTS):
 def home(cfg):
     p = [x.strip() for x in cfg["HOME"].split(",", 2)]
     try:
-        return {"lat": float(p[0]), "lon": float(p[1]), "name": p[2] if len(p) > 2 else ""}
+        return {"lat": _n(p[0], -90, 90, float), "lon": _n(p[1], -180, 180, float), "name": p[2] if len(p) > 2 else ""} \
+            if None not in (_n(p[0], -90, 90, float, None), _n(p[1], -180, 180, float, None)) else None
     except (ValueError, IndexError):
         return None
+
+
+def places(cfg):
+    """[{lat, lon, name, names, nets}], the default place (HOME) first or None in
+    its stead. An entry that cannot be read is left out and said once, at the start."""
+    out, bad = [home(cfg)], []
+    for part in cfg["PLACES"].split(";"):
+        if not part.strip():
+            continue
+        where, _, who = part.partition(":")
+        p, names, nets = home({"HOME": where}), [], []
+        for w in re.split(r"[\s,]+", who.strip()):
+            try:
+                nets.append(ipaddress.ip_network(w, strict=False)) if "/" in w else names.append(w.lower()) if w else None
+            except ValueError:
+                p = None
+        if p and (names or nets):
+            out.append(dict(p, names=names, nets=nets))
+        else:
+            bad.append(part.strip())
+    return out, bad
+
+
+def place_of(all_places, node, ip):
+    """The number of a VM's place: by name first, then by network, else 0 (HOME)."""
+    for i, p in enumerate(all_places[1:], 1):
+        if any(fnmatch.fnmatchcase(node.lower(), n) for n in p["names"]):
+            return i
+    try:
+        a = ipaddress.ip_address(ip or "")
+    except ValueError:
+        return 0
+    a = getattr(a, "ipv4_mapped", None) or a
+    for i, p in enumerate(all_places[1:], 1):
+        if any(a.version == n.version and a in n for n in p["nets"]):
+            return i
+    return 0
 
 
 # ── Links to other sites (10.34) ─────────────────────────────────────────────
@@ -968,6 +1014,43 @@ class Hive:
             c.execute("DELETE FROM library_log WHERE at < ?", (cut,))
             c.execute("DELETE FROM intake WHERE day < ?", (int(time.time()) // 86400 - 7,))
             c.execute("DELETE FROM audit WHERE action='ingest-refused' AND at < ?", (cut,))
+        self.thin(int(time.time()))
+
+    def thin(self, now, most=20000):
+        """One report an hour after REPORTS_ALL_DAYS, one a day after
+        REPORTS_HOURLY_DAYS. The worst one stays, the newest of equals: an hour of
+        critical malware must not leave the history as a good day. Looks at `most`
+        reports a run at the most, and gives the lock back after each hour or day,
+        so a first run over months of reports holds nobody up."""
+        full = max(1, int(self.cfg["REPORTS_ALL_DAYS"]))
+        hourly = max(full, int(self.cfg["REPORTS_HOURLY_DAYS"]))
+        rank, gone = {"critical": 0, "warning": 1, "ok": 2}, 0
+        with self.store.conn() as c:
+            names = [r[0] for r in c.execute("SELECT DISTINCT node FROM reports")]
+        for size, lo, hi in ((86400, 0, now - hourly * 86400), (3600, now - hourly * 86400, now - full * 86400)):
+            # Whole hours and days only. Half of one would be thinned twice.
+            lo, hi = -(-lo // size) * size, hi // size * size
+            for name in names:
+                with self.store.conn() as c:
+                    todo = c.execute("SELECT received_at/?, COUNT(*) FROM reports WHERE node=? AND received_at>=? AND received_at<? "
+                                     "GROUP BY 1 HAVING COUNT(*)>1 ORDER BY 1", (size, name, lo, hi)).fetchall()
+                for b, n in todo:
+                    if most <= 0:
+                        return gone
+                    most -= n
+                    with self.store.lock, self.store.conn() as c:
+                        rows = c.execute("SELECT rowid, received_at, body FROM reports WHERE node=? AND received_at>=? AND received_at<?",
+                                         (name, b * size, (b + 1) * size)).fetchall()
+                        def worst(r):
+                            try:
+                                st = summarise(json.loads(r["body"]), r["received_at"], r["received_at"], 1)["state"]
+                            except (ValueError, TypeError, AttributeError):
+                                st = "ok"
+                            return (rank.get(st, 2), -r["received_at"])
+                        keep = min(rows, key=worst)["rowid"]
+                        c.executemany("DELETE FROM reports WHERE rowid=?", [(r["rowid"],) for r in rows if r["rowid"] != keep])
+                        gone += len(rows) - 1
+        return gone
 
 
 SEC_HEADERS = {
@@ -1137,10 +1220,12 @@ def make_handler(hive):
                                                    for f in hive.compliance["frameworks"]]})
             m = re.fullmatch(r"/api/v1/node/([A-Za-z0-9._-]{1,64})", path)
             if m:
-                return self.node(m.group(1), now)
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                return self.node(m.group(1), now, 365 if q.get("days") == ["365"] else 30)
             m = re.fullmatch(r"/api/v1/compliance/([a-z0-9]{1,16})", path)
             if m:
-                return self.matrix(m.group(1), now)
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                return self.matrix(m.group(1), now, (q.get("client") or [None])[0])
             return self._send(404, {"error": "not found"})
 
         def fleet(self, now):
@@ -1172,11 +1257,29 @@ def make_handler(hive):
             hours, after = max(1, num("hours", 24, 8784)), num("after", 0, 1 << 60)
             cut = int(now) - hours * 3600
             with hive.store.conn() as c:
+                # Where each VM is. By its site first: with one CrowdSec for several VMs, the
+                # VM that sent an alert need not be the one that was attacked.
+                spots, at_site, at_node, own = places(cfg)[0], {}, {}, set()
+                if len(spots) > 1:
+                    for n in c.execute("SELECT name FROM nodes WHERE revoked=0").fetchall():
+                        r = hive.latest(c, n["name"])
+                        at_node[n["name"]] = i = place_of(spots, n["name"], r["source_ip"] if r else "")
+                        try:
+                            dom = str(json.loads(r["body"]).get("domain") or "").lower() if r else ""
+                        except ValueError:
+                            dom = ""
+                        if dom:
+                            dom = dom[4:] if dom.startswith("www.") else dom
+                            at_site[dom] = i
+                            own.add((n["name"], dom))
+                def spot(r):
+                    mine = at_node.get(r["node"], 0)
+                    return mine if (r["node"], r["site"]) in own else at_site.get(r["site"], mine)
                 seq = c.execute("SELECT COALESCE(MAX(seq),0) FROM attacks").fetchone()[0]
                 rows = c.execute("SELECT * FROM attacks WHERE at>=? AND seq>? ORDER BY at DESC LIMIT 3000", (cut, after)).fetchall()
-                out = {"now": int(now), "seq": seq, "hours": hours, "home": home(cfg),
+                out = {"now": int(now), "seq": seq, "hours": hours, "places": [p and {k: p[k] for k in ("lat", "lon", "name")} for p in spots],
                        "events": [[r["at"], r["ip"], r["cn"], round(r["lat"] or 0, 2), round(r["lon"] or 0, 2), r["net"], r["what"],
-                                   r["site"], r["hits"], outcome(r)] for r in rows]}
+                                   r["site"], r["hits"], outcome(r), spot(r)] for r in rows]}
                 if after:
                     return out
                 t = c.execute("SELECT COUNT(*) n, COUNT(DISTINCT ip) ips, COALESCE(SUM(blocked=1 OR " + WAF_SQL + "),0) b FROM attacks WHERE at>=?", (cut,)).fetchone()
@@ -1186,6 +1289,11 @@ def make_handler(hive):
                     out[k] = [[r[0] or "", r[1]] for r in c.execute(
                         "SELECT %s, COUNT(*) FROM attacks WHERE at>=? GROUP BY 1 ORDER BY 2 DESC LIMIT %d"
                         % (col, 250 if k == "countries" else 12), (cut,))]
+                if len(spots) > 1:
+                    n = [0] * len(spots)
+                    for r in c.execute("SELECT node, site, COUNT(*) k FROM attacks WHERE at>=? GROUP BY 1, 2", (cut,)):
+                        n[spot(r)] += r["k"]
+                    out["landed"] = sorted(([p["name"] if p else "", k] for p, k in zip(spots, n) if k or p), key=lambda x: -x[1])
                 step = max(1, hours * 3600 // 96)
                 bars = dict(c.execute("SELECT (at-?)/?, COUNT(*) FROM attacks WHERE at>=? GROUP BY 1", (cut, step, cut)).fetchall())
                 out["bars"] = [bars.get(i, 0) for i in range(96)]
@@ -1288,7 +1396,16 @@ def make_handler(hive):
                                          "title": "", "cve": _s(f.get("cve"), 40), "fix": _s(f.get("fix"), 60), "exploited": False,
                                          # why nobody can use it on that VM; empty: they may (WASP 10.82)
                                          "na": _s(f["na"], 200) if isinstance(f.get("na"), str) else ""})
-            return {"now": int(now), "sites": sites, "findings": rows}
+            # Every WASP VM runs the same images, so most flaws are the same on
+            # all of them. Each is sent once, with the sites it is on (2.10):
+            # 100 sites were half a megabyte, nearly all of it repeated.
+            once = {}
+            for r in rows:
+                node = r.pop("node")
+                on = once.setdefault(tuple(sorted(r.items())), dict(r, nodes=[]))["nodes"]
+                if node not in on[-1:]:  # a site's flaws come one after another
+                    on.append(node)
+            return {"now": int(now), "sites": sites, "findings": list(once.values())}
 
         # The library, as the people see it.
         def library(self, now):
@@ -1433,14 +1550,14 @@ def make_handler(hive):
                         self.wfile.write(b)
             return None
 
-        def matrix(self, fwid, now):
-            """One framework across the fleet: controls down, nodes across."""
+        def matrix(self, fwid, now, client=None):
+            """One framework across the fleet, or one client: controls down, nodes across."""
             fw = next((f for f in hive.compliance["frameworks"] if f["id"] == fwid), None)
             if not fw:
                 return self._send(404, {"error": "no such framework"})
             cols = []
             with hive.store.conn() as c:
-                for n in c.execute("SELECT * FROM nodes WHERE revoked=0 ORDER BY client, name"):
+                for n in c.execute("SELECT * FROM nodes WHERE revoked=0 AND (? IS NULL OR client=?) ORDER BY client, name", (client, client)).fetchall():
                     r = hive.latest(c, n["name"])
                     col = {"node": n["name"], "client": n["client"]}
                     if r:
@@ -1460,7 +1577,7 @@ def make_handler(hive):
                 "checks": {k: v["title"] for k, v in hive.compliance["checks"].items()},
                 "nodes": cols})
 
-        def node(self, name, now):
+        def node(self, name, now, days=30):
             with hive.store.conn() as c:
                 n = c.execute("SELECT * FROM nodes WHERE name=? AND revoked=0", (name,)).fetchone()
                 if not n:
@@ -1468,32 +1585,33 @@ def make_handler(hive):
                 r = hive.latest(c, name)
                 hist = c.execute(
                     "SELECT received_at, body FROM reports WHERE node=? AND received_at>? ORDER BY received_at",
-                    (name, int(now) - 30 * 86400)).fetchall()
+                    (name, int(now) - days * 86400)).fetchall()
                 wz = c.execute("SELECT * FROM wazuh WHERE node=?", (name,)).fetchone()
                 links = node_links(c, name, cfg, now)
             if not r:
                 return self._send(200, {"node": name, "client": n["client"], "state": "never"})
             rep = with_hive_facts(json.loads(r["body"]), wz, now, int(cfg["WAZUH_POLL_MINUTES"]), links)
-            # History thinned to at most one point per hour: 30 days of
+            # At most one point an hour, or a day for the year: 30 days of
             # 15-minute reports is 2,880 rows, and a sparkline needs 720.
             series, last_hour = [], None
             for h in hist:
-                hr = h["received_at"] // 3600
+                hr = h["received_at"] // (3600 if days == 30 else 86400)
                 if hr == last_hour:
                     continue
                 last_hour = hr
-                s = summarise(json.loads(h["body"]), h["received_at"], h["received_at"], 10 ** 9)
+                old = json.loads(h["body"])
+                s = summarise(old, h["received_at"], h["received_at"], 10 ** 9)
                 series.append({"t": h["received_at"], "vuln": sum(s["vulns"].values()),
                                "malware": s["malware"]["CRITICAL"] + s["malware"]["HIGH"],
                                "decisions": s["crowdsec"]["decisions"] or 0,
                                "alerts": s["crowdsec"]["alerts_24h"] or 0,
-                               "disk": (json.loads(h["body"]).get("health") or {}).get("disk_used_pct", 0)})
+                               "disk": (old.get("health") or {}).get("disk_used_pct", 0)})
             return self._send(200, {
                 "node": name, "client": n["client"], "received_at": r["received_at"],
                 "source_ip": r["source_ip"],
                 "summary": summarise(rep, r["received_at"], now, int(cfg["STALE_MINUTES"])),
                 "report": rep, "compliance": evaluate(hive.compliance, rep, now),
-                "history": series,
+                "history": series, "history_days": days,
                 "wazuh": json.loads(wz["body"]) if wz else None,
                 "wazuh_at": wz["at"] if wz else None,
                 "wazuh_status": hive.wazuh.status,
@@ -1865,6 +1983,8 @@ def main(argv):
         cfg_path = argv[2]
     cfg = load_config(cfg_path)
     hive = Hive(cfg)
+    for x in places(cfg)[1]:
+        print("PLACES: cannot read, left out: %s" % x[:120], file=sys.stderr, flush=True)
     srv = Server((cfg["LISTEN_ADDR"], int(cfg["LISTEN_PORT"])), make_handler(hive))
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2

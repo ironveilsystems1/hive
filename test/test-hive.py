@@ -7,7 +7,7 @@ with a throwaway key for the HTTP tests.
     python3 test/test-hive.py
 """
 import http.client
-import json
+import json, re
 import os
 import shutil
 import ssl
@@ -379,7 +379,84 @@ class Http(unittest.TestCase):
         got = [x["na"] for x in json.loads(self.req("GET", "/api/v1/vulns", headers=ck)[1])["findings"]]
         self.assertEqual(got[0], "", "an older WASP sends no reason: the flaw counts")
         self.assertTrue(got[1].startswith("never started") and len(got[1]) <= 201)
-        self.assertEqual(got[2] or "", "", "not a text: the flaw counts")
+        self.assertEqual(len(got), 2, "not a text: the flaw counts, as the first one does")
+
+    def test_the_same_flaw_on_many_sites_is_sent_once(self):
+        ck = self.cookie(self.login()[0]); now = int(time.time())
+        f = {"where": "crowdsec", "severity": "HIGH", "cve": "CVE-2026-20001", "component": "stdlib 1", "fix": "2"}
+        with self.hive.store.lock, self.hive.store.conn() as c:
+            for i, own in ((1, []), (2, []), (3, [dict(f, cve="CVE-2026-20009")])):
+                c.execute("INSERT INTO nodes (name, client, token_hash, created) VALUES (?,?,?,?)", ("same%d" % i, "Client %d" % (i // 2), "x%d" % i, now))
+                c.execute("INSERT INTO reports (node, received_at, body) VALUES (?,?,?)", ("same%d" % i, now, json.dumps({"schema": 1, "sent_at": now, "host": {"at": 1, "findings": [f] + own}})))
+        try:
+            got = {x["cve"]: x for x in json.loads(self.req("GET", "/api/v1/vulns", headers=ck)[1])["findings"] if any(n.startswith("same") for n in x["nodes"])}
+            self.assertEqual(sorted(got["CVE-2026-20001"]["nodes"]), ["same1", "same2", "same3"])
+            self.assertEqual(got["CVE-2026-20009"]["nodes"], ["same3"])
+            self.assertNotIn("node", got["CVE-2026-20009"])
+            one = json.loads(self.req("GET", "/api/v1/compliance/cis8?client=Client%201", headers=ck)[1])
+            self.assertEqual([n["node"] for n in one["nodes"]], ["same2", "same3"], "one client's sites only")
+            self.assertEqual(json.loads(self.req("GET", "/api/v1/compliance/cis8?client=x%27%20OR%201=1", headers=ck)[1])["nodes"], [])
+        finally:
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                c.execute("DELETE FROM nodes WHERE name LIKE 'same%'"); c.execute("DELETE FROM reports WHERE node LIKE 'same%'")
+
+    def test_history_thins_and_keeps_the_worst(self):
+        now, day = (int(time.time()) // 86400) * 86400 + 43200, 86400
+        fine = {"schema": 1, "health": {"check_rc": 0}}
+        good, bad = json.dumps(fine), json.dumps(dict(fine, malware={"findings": [{"severity": "CRITICAL"}]}))
+        self.assertEqual([hs.summarise(json.loads(x), 1, 1, 1)["state"] for x in (good, bad)], ["ok", "critical"])
+        worst_day, worst_hour = (now // day - 60) * day + 7 * 900, (now // day - 20) * day + 900
+        with self.hive.store.lock, self.hive.store.conn() as c:
+            for d in (2, 20, 60):
+                for q in range(96):
+                    at = (now // day - d) * day + q * 900
+                    c.execute("INSERT INTO reports (node, received_at, body) VALUES (?,?,?)", ("thin", at, bad if at in (worst_day, worst_hour) else good))
+        def left(d):
+            lo = (now // day - d) * day
+            with self.hive.store.conn() as c:
+                return [r[0] for r in c.execute("SELECT received_at FROM reports WHERE node='thin' AND received_at>=? AND received_at<? ORDER BY 1", (lo, lo + day))]
+        try:
+            self.assertGreater(self.hive.thin(now, most=90), 0)
+            self.assertEqual(len(left(20)), 96, "one run does a limited amount of work")
+            self.hive.thin(now)
+            self.assertEqual(len(left(2)), 96, "every report of the last week stays")
+            self.assertEqual(len(left(20)), 24, "then one an hour")
+            self.assertEqual(left(60), [worst_day], "then one a day: the worst, not the last")
+            self.assertEqual(left(20)[0], worst_hour)
+            self.assertEqual(left(20)[1], (now // day - 20) * day + 7 * 900, "of equals, the newest")
+            self.assertEqual(self.hive.thin(now), 0, "and a second run finds nothing to do")
+        finally:
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                c.execute("DELETE FROM reports WHERE node='thin'")
+
+    def test_places(self):
+        cfg = dict(hs.DEFAULTS, HOME="41.88,-87.63,Chicago", PLACES="33.45,-112.07,Phoenix: phx-* 10.40.0.0/16; 51.5,-0.12,London: ldn-1; 95,0,Nowhere: a; 1,2,Empty:; x: b")
+        p, bad = hs.places(cfg)
+        self.assertEqual([x["name"] for x in p], ["Chicago", "Phoenix", "London"])
+        self.assertEqual(len(bad), 3)
+        for node, ip, want in (("PHX-7", "", 1), ("wp1", "10.40.3.2", 1), ("wp1", "::ffff:10.40.3.2", 1), ("ldn-1", "10.40.3.2", 2), ("wp1", "10.20.0.1", 0), ("wp1", "?", 0)):
+            self.assertEqual(hs.place_of(p, node, ip), want, (node, ip))
+        self.assertIsNone(hs.home({"HOME": "nan,0,x"}))
+
+    def test_attacks_land_where_the_site_is(self):
+        now = int(time.time())
+        ck = self.cookie(self.login()[0]); time.sleep(1.1)
+        self.ingest({"schema": 1, "sent_at": now, "domain": "www.here.example"})
+        old = self.hive.cfg["PLACES"]
+        try:
+            self.hive.cfg["PLACES"] = "33.45,-112.07,Phoenix: n1"
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                c.execute("DELETE FROM attacks")
+                a = {"at": now - 60, "ip": "198.51.100.7", "cn": "NL", "what": "x/y", "site": "here.example"}
+                hs.store_attacks(c, "gone", {"attacks": [a, dict(a, site="other.example", ip="198.51.100.8")]}, now)
+            d = json.loads(self.req("GET", "/api/v1/attacks?hours=1", headers=ck)[1])
+            self.assertEqual({e[7]: e[10] for e in d["events"]}, {"here.example": 1, "other.example": 0}, "by its site, whoever sent it")
+            self.assertEqual(d["landed"][0][1] + d["landed"][-1][1], 2)
+            self.assertEqual(d["places"][1], {"lat": 33.45, "lon": -112.07, "name": "Phoenix"}, "no names or networks of VMs")
+        finally:
+            self.hive.cfg["PLACES"] = old
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                c.execute("DELETE FROM attacks")
 
     def test_attack_log(self):
         now = int(time.time())
@@ -406,6 +483,13 @@ class Http(unittest.TestCase):
         self.assertIn("attachment", r.getheader("Content-Disposition"))
         k = json.loads(self.req("GET", "/api/v1/attacks?hours=8760", headers=ck)[1])["kept"]
         self.assertEqual((k["days"], k["since"]), (365, now - 200 * 86400))
+
+    def test_nothing_moves_past_the_edge_of_the_page(self):
+        """2.9: a light slid off the right edge and gave every page a scroll bar."""
+        css = self.req("GET", "/app.css")[1].decode()
+        for name, body in re.findall(r"@keyframes ([\w-]+) \{((?:[^{}]|\{[^{}]*\})*)\}", css):
+            for x in re.findall(r"translate(?:X|3d)?\(([^)]*)", body):
+                self.assertNotRegex(x.split(",")[0], r"\d(vw|%)", "%s moves sideways by the width of something: animate a background" % name)
 
     def test_a_refused_request_is_not_seen_only(self):
         """2.8: the web firewall's alert carries no ban, and the visitor got a 403."""

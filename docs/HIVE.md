@@ -263,7 +263,13 @@ one loses his phone: `hive-admin user-reset <name>` on the Hive's console. Users
 | `wasp-hive-report.sh show` *(on a VM)* | the exact JSON it would send |
 | `wasp-hive-report.sh leave` *(on a VM)* | stop reporting and delete the token |
 
-Reports are kept for 90 days (`RETENTION_DAYS`). The service log is
+Every report is kept for 7 days (`REPORTS_ALL_DAYS`), then one an hour up to 30 days
+(`REPORTS_HOURLY_DAYS`), then one a day for a year (`RETENTION_DAYS`). The one that stays is the
+worst of its hour or day, so an incident never thins away. A site's page shows 30 days or 1 year.
+A year of one site is about 20 MB; a Hive installed before 2.10 has `RETENTION_DAYS=90` in
+`/etc/wasp-hive/hive.conf`: raise it to 365 and restart to get the year.
+
+The service log is
 `/var/log/wasp-hive.log`, one line per request and no bodies, rotated weekly
 (eight kept, sooner past 10 MB) by `/etc/logrotate.d/wasp-hive`, which
 `install-hive.sh` writes. A Hive installed before 10.28 needs that stanza
@@ -360,6 +366,15 @@ report costs a few file reads and three `podman exec` calls.
 
 `wasp-hive-report.sh show` prints it. The schema is `1`. A field an older VM
 does not send makes a compliance control **unknown**, never **fail**.
+
+### Many clients and sites
+
+Up to 20 sites the Fleet page shows a tile for each. From 21 on it opens as one line per client: how many
+sites, the worst state among them, and what is wrong where. A click opens that client's sites. The buttons
+**Tiles**, **Clients** and **Sites** change it, and your browser remembers. Above it, from 13 sites on, is
+a map with one hexagon a site: ✕ critical, ! warning, … stale. Compliance opens with each client's lowest
+scores; choose a client to see every control. Measured with 100 sites reporting: the fleet is one screen, the
+flaws two to three.
 
 ### States on the fleet page
 
@@ -491,6 +506,18 @@ minutes. If your VMs share one central CrowdSec, each sends only what concerns i
 twice is kept once.
 
 Put your server's place in `hive.conf` for the lines on the map: `HOME=41.88,-87.63,Chicago`.
+Every WASP VM that reports to this Hive is in the numbers, the lists and the map, wherever it runs. If your
+servers are in several places, name them, and each attack is drawn to the place it hit:
+
+```
+HOME=41.88,-87.63,Chicago
+PLACES=33.45,-112.07,Phoenix: phx-* 10.40.0.0/16; 51.5,-0.12,London: ldn-*
+```
+
+After the colon: the VMs of that place, by name (`*` works) or by the network they report from, as the
+node page shows it. A VM that fits none is at `HOME`. The map then has a point for each and the page counts
+the attacks on each. An entry the Hive cannot read is left out, and `/var/log/wasp-hive.log` says so.
+Restart after a change. A Hive installed before 2.10 has no `PLACES` line yet: add it.
 The map is a film of the period you choose, not a live picture; what arrives while you watch
 is drawn at once, brighter. Community blocklists are not shown: those addresses did not
 attack you.

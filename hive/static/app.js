@@ -13,16 +13,17 @@
   var STATUS_SYM = { pass: "✓", partial: "½", fail: "✗", unknown: "?", operator: "O", exempt: "E" };
   var app = document.getElementById("app");
   var timer = null;
-  var state = { client: "", q: "", filter: "all", fw: "cis8", nodeFw: "cis8" };
+  var state = { client: "", q: "", filter: "all", fw: "cis8", nodeFw: "cis8", view: "", cview: "", days: "30" };
+  var BIG = 20; // from this many sites on, pages open with a summary
 
   try {
     var saved = JSON.parse(localStorage.getItem("hive-view") || "{}");
     if (saved && typeof saved === "object") {
-      ["client", "filter", "fw", "nodeFw"].forEach(function (k) { if (typeof saved[k] === "string") state[k] = saved[k]; });
+      ["client", "filter", "fw", "nodeFw", "view", "cview", "days"].forEach(function (k) { if (typeof saved[k] === "string") state[k] = saved[k]; });
     }
   } catch (e) { /* storage unavailable: defaults */ }
   function remember() {
-    try { localStorage.setItem("hive-view", JSON.stringify({ client: state.client, filter: state.filter, fw: state.fw, nodeFw: state.nodeFw })); }
+    try { localStorage.setItem("hive-view", JSON.stringify({ client: state.client, filter: state.filter, fw: state.fw, nodeFw: state.nodeFw, view: state.view, cview: state.cview, days: state.days })); }
     catch (e) { /* ignore */ }
   }
 
@@ -175,7 +176,9 @@
       });
       function kpi(v, label, cls) { return h("div", { class: "kpi " + (v === 0 && cls !== "ok" ? "zero" : cls || "") }, h("div", { class: "v", text: v }), h("div", { class: "l", text: label })); }
 
-      var tilesEl = h("div", { class: "tiles" });
+      var tilesEl = h("div"), mapEl = h("div"), named = clients.filter(Boolean).length;
+      // Tiles are for a few sites. Many open as a list of clients, trouble first (2.10).
+      var view = state.view || (nodes.length > BIG ? (named > 1 ? "clients" : "list") : "tiles");
       var search = h("input", { type: "search", placeholder: "Filter by node, domain or client", value: state.q, "aria-label": "Filter nodes" });
       var clientSel = h("select", { "aria-label": "Client" }, h("option", { value: "", text: "All clients" }),
         clients.filter(Boolean).map(function (c) { return h("option", { value: c, text: c, selected: c === state.client }); }));
@@ -190,8 +193,17 @@
       search.addEventListener("input", function () { state.q = search.value; draw(); });
       clientSel.addEventListener("change", function () { state.client = clientSel.value; remember(); draw(); });
 
+      var how = h("div", { class: "seg", role: "group", "aria-label": "Layout" });
+      [["tiles", "Tiles"], ["clients", "Clients"], ["list", "Sites"]].forEach(function (f) {
+        add(how, h("button", { type: "button", class: view === f[0] ? "on" : "", text: f[1], onclick: function () {
+          state.view = view = f[0]; remember();
+          how.querySelectorAll("button").forEach(function (b) { b.classList.toggle("on", b === this); }, this);
+          draw();
+        } }));
+      });
+
       function draw() {
-        clear(tilesEl);
+        clear(tilesEl); clear(mapEl);
         var q = state.q.toLowerCase();
         var shown = nodes.filter(function (n) {
           if (state.client && (n.client || "") !== state.client) return false;
@@ -200,10 +212,13 @@
           if (q && (n.node + " " + (n.client || "") + " " + (n.domain || "")).toLowerCase().indexOf(q) < 0) return false;
           return true;
         });
-        var rank = { critical: 0, warning: 1, stale: 2, never: 3, ok: 4 };
-        shown.sort(function (a, b) { return (rank[a.state] - rank[b.state]) || a.node.localeCompare(b.node); });
+        shown.sort(function (a, b) { return (RANK[a.state] - RANK[b.state]) || a.node.localeCompare(b.node); });
+        tilesEl.className = view === "tiles" ? "tiles" : "";
+        if (nodes.length > 12 && shown.length) add(mapEl, comb(shown, named > 1));
         if (!shown.length) add(tilesEl, h("p", { class: "empty", text: nodes.length ? "No node matches." : "No nodes enrolled yet. On this VM: hive-admin enroll <node>" }));
-        shown.forEach(function (n) { add(tilesEl, tile(n, d.generated_at)); });
+        else if (view === "clients") add(tilesEl, clientList(shown, d.generated_at));
+        else if (view === "list") add(tilesEl, h("div", { class: "panel" }, siteList(shown, d.generated_at, true)));
+        else shown.forEach(function (n) { add(tilesEl, tile(n, d.generated_at)); });
       }
       draw();
 
@@ -213,11 +228,105 @@
           kpi(count.critical, "Critical", "critical"), kpi(count.stale + count.never, "Stale / silent", "stale"),
           kpi(vulnCH, "Critical + high vulns", "critical"), kpi(malC, "Malware critical", "critical"),
           kpi(bans, "Active bans", "")),
-        h("div", { class: "toolbar" }, search, clientSel, seg),
-        tilesEl
+        h("div", { class: "toolbar" }, search, clientSel, seg, how),
+        mapEl, tilesEl
       ]);
       schedule(fleetView);
     }).catch(fail);
+  }
+
+  // ── Many sites (2.10) ─────────────────────────────────────────────────────
+  var RANK = { critical: 0, warning: 1, stale: 2, never: 3, ok: 4 };
+  var MARK = { critical: "✕", warning: "!", stale: "…", never: "–", ok: "" };
+  function name(n) { return n.domain || n.node; }
+  function to(n) { return "#/node/" + encodeURIComponent(n.node); }
+  /** Why a site is not healthy, the worst first. */
+  function why(n) {
+    var o = [], v = n.vulns || {}, m = n.malware || {}, cs = n.crowdsec || {};
+    if (n.state === "never") return ["never reported"];
+    if (n.state === "stale") o.push("no report for " + ago(1, 1 + (n.age_minutes || 0) * 60).replace(" ago", ""));
+    if (m.CRITICAL) o.push("malware: " + m.CRITICAL + " critical");
+    if (n.integrity === "fail") o.push("WASP's own files changed");
+    if (v.CRITICAL) o.push(v.CRITICAL + " critical flaw" + (v.CRITICAL > 1 ? "s" : ""));
+    if (n.health && !/^(OK|HEALTHY)\b/i.test(n.health)) o.push(n.health);
+    if (n.checksums === "fail") o.push("WordPress or plugin files changed");
+    if (m.HIGH) o.push("malware scan: " + m.HIGH + " to look at");
+    if (v.HIGH) o.push(v.HIGH + " high flaw" + (v.HIGH > 1 ? "s" : ""));
+    if (n.links_bad) o.push(n.links_bad + " link(s) to remove");
+    if (cs.lapi_ok === false) o.push("CrowdSec cannot be reached");
+    if (cs.appsec && !cs.appsec_listening) o.push("web firewall not listening");
+    if (n.vuln_result === "incomplete") o.push("last flaw scan incomplete");
+    if (n.seo_indexing === "discouraged") o.push("hidden from search engines");
+    return o;
+  }
+  /** One hexagon a site, together by client. Shape and mark say it too, not colour alone. */
+  function comb(list, grouped) {
+    var by = {}, count = {}, R = list.length > 250 ? 9 : 13, W = R * Math.sqrt(3);
+    list.forEach(function (n) { var c = grouped ? n.client || "No client named" : ""; (by[c] = by[c] || []).push(n); count[n.state] = (count[n.state] || 0) + 1; });
+    var worst = function (l) { return Math.min.apply(null, l.map(function (n) { return RANK[n.state]; })); };
+    var box = h("div", { class: "combs" });
+    Object.keys(by).sort(function (a, b) { return worst(by[a]) - worst(by[b]) || a.localeCompare(b); }).forEach(function (c) {
+      var l = by[c], cols = grouped ? Math.max(2, Math.ceil(Math.sqrt(l.length * 1.8))) : Math.max(4, Math.min(l.length, 40)), rows = Math.ceil(l.length / cols);
+      var w = (Math.min(cols, l.length) + (rows > 1 ? 0.5 : 0)) * W + 4, hh = (rows - 1) * R * 1.5 + 2 * R + 4;
+      var s = svg("svg", { viewBox: "0 0 " + w.toFixed(1) + " " + hh.toFixed(1), width: w.toFixed(0), height: hh.toFixed(0), role: "group", "aria-label": (c || "All sites") + ": " + l.length + " sites" });
+      l.forEach(function (n, i) {
+        var y = Math.floor(i / cols), x = 2 + W / 2 + (i % cols) * W + (y % 2 ? W / 2 : 0), yy = 2 + R + y * R * 1.5, p = "";
+        for (var a = 0; a < 6; a++) p += (a ? "L" : "M") + (x + (R - 1) * Math.sin(a * Math.PI / 3)).toFixed(1) + " " + (yy - (R - 1) * Math.cos(a * Math.PI / 3)).toFixed(1);
+        var g = svg("a", { href: to(n), class: "hex " + n.state, tabindex: "-1" }), t = svg("title", {}), r = why(n);
+        t.textContent = name(n) + "\n" + stateLabel(n.state) + (r.length ? ": " + r.join(", ") : "");
+        g.appendChild(t); g.appendChild(svg("path", { d: p + "Z" }));
+        if (MARK[n.state] && R > 10) { var m = svg("text", { x: x.toFixed(1), y: (yy + 4).toFixed(1), "text-anchor": "middle" }); m.textContent = MARK[n.state]; g.appendChild(m); }
+        s.appendChild(g);
+      });
+      box.appendChild(h("div", { class: "comb" }, s, grouped ? h("div", { class: "comb-name", title: c, text: c }) : null));
+    });
+    return h("section", { class: "panel comb-panel" }, box, h("div", { class: "legend" }, ["critical", "warning", "stale", "never", "ok"].filter(function (k) { return count[k]; }).map(function (k) {
+      return h("span", null, h("i", { class: "sw hx " + k }), stateLabel(k) + " " + count[k]);
+    })));
+  }
+  function low(l) {
+    var x = null; l.forEach(function (n) { Object.keys(n.compliance || {}).forEach(function (k) { var v = n.compliance[k]; if (v !== null && v !== undefined && (x === null || v < x)) x = v; }); }); return x;
+  }
+  function score(x) { return h("span", { class: "mono " + ({ hi: "good", mid: "meh", lo: "bad" }[scoreClass(x)] || "muted"), text: x === null || x === undefined ? "–" : x + "%" }); }
+  function sum(l, f) { return l.reduce(function (a, n) { return a + (f(n) || 0); }, 0); }
+  function chm(l) {
+    var c = sum(l, function (n) { return (n.vulns || {}).CRITICAL; }), hi = sum(l, function (n) { return (n.vulns || {}).HIGH; });
+    return h("span", { class: "mono" }, h("span", { class: c ? "sev-c" : "muted", text: c }), " / ", h("span", { class: hi ? "sev-h" : "muted", text: hi }));
+  }
+  function grid(cols, rows, stack) {
+    return h("div", { class: "tbl-wrap" }, h("table", { class: "dense" + (stack ? " stack" : "") }, h("thead", null, h("tr", null, cols.map(function (c) { return h("th", { class: c[1] || "", text: c[0] }); }))), h("tbody", null, rows)));
+  }
+  function siteList(l, now, withClient) {
+    return grid([["Site"], withClient ? ["Client", "opt"] : null, ["State"], ["Why"], ["Flaws C / H", "opt"], ["Bans", "opt"], ["Lowest score", "opt"], ["WASP", "opt"], ["Report", "opt"]].filter(Boolean), l.map(function (n) {
+      var r = why(n);
+      return h("tr", { class: "go", onclick: function (e) { if (!e.target.closest("a")) location.hash = to(n); } },
+        h("td", null, h("a", { href: to(n) }, h("b", { text: name(n) })), n.domain && n.domain !== n.node ? h("div", { class: "note", text: n.node }) : null),
+        withClient ? h("td", { class: "opt", text: n.client || "–" }) : null,
+        h("td", null, pill(n.state, stateLabel(n.state))),
+        h("td", { class: r.length ? "" : "muted", text: r.length ? r.join(", ") : "–" }),
+        h("td", { class: "opt" }, chm([n])), h("td", { class: "opt mono", text: (n.crowdsec || {}).decisions || 0 }), h("td", { class: "opt" }, score(low([n]))),
+        h("td", { class: "opt mono", text: n.release || "?" }), h("td", { class: "opt muted", text: n.state === "never" ? "never" : ago(now - (n.age_minutes || 0) * 60, now) }));
+    }), true);
+  }
+  var opened = {};
+  function clientList(l, now) {
+    var by = {};
+    l.forEach(function (n) { var c = n.client || ""; (by[c] = by[c] || []).push(n); });
+    // l is sorted, the worst first: so is each client's list, and its first site is its worst.
+    var names = Object.keys(by).sort(function (a, b) { return (RANK[by[a][0].state] - RANK[by[b][0].state]) || (by[b].filter(function (n) { return n.state !== "ok"; }).length - by[a].filter(function (n) { return n.state !== "ok"; }).length) || a.localeCompare(b); });
+    var rows = [];
+    names.forEach(function (c) {
+      var s = by[c], bad = s.filter(function (n) { return n.state !== "ok"; }), inner = h("tr", { class: "inner", hidden: !opened[c] });
+      function fill() { if (!inner.firstChild) add(inner, h("td", { colspan: "7" }, siteList(s, now, false))); }
+      if (opened[c]) fill();
+      var b = h("button", { type: "button", class: "open", "aria-expanded": opened[c] ? "true" : "false", onclick: function (e) { e.stopPropagation(); flip(); } }, h("i", { class: "tri" }), h("b", { text: c || "No client named" }));
+      function flip() { opened[c] = !opened[c]; fill(); inner.hidden = !opened[c]; b.setAttribute("aria-expanded", opened[c] ? "true" : "false"); }
+      rows.push(h("tr", { class: "go client", onclick: flip },
+        h("td", null, b), h("td", { class: "mono", text: s.length }), h("td", null, pill(s[0].state, bad.length ? bad.length + " " + (bad.length === 1 ? stateLabel(s[0].state) : "need a look") : "all healthy")),
+        h("td", { class: bad.length ? "" : "muted" }, bad.length ? bad.slice(0, 2).map(function (n) { return h("div", null, h("a", { href: to(n), text: name(n) }), h("span", { class: "muted", text: "  " + why(n).slice(0, 2).join(", ") })); }).concat(bad.length > 2 ? h("div", { class: "note", text: "and " + (bad.length - 2) + " more" }) : []) : "–"),
+        h("td", { class: "opt" }, chm(s)), h("td", { class: "opt mono", text: sum(s, function (n) { return (n.crowdsec || {}).decisions; }) }), h("td", { class: "opt" }, score(low(s)))), inner);
+    });
+    return h("div", { class: "panel" }, grid([["Client"], ["Sites"], ["State"], ["What needs a look"], ["Flaws C / H", "opt"], ["Bans", "opt"], ["Lowest score", "opt"]], rows, true));
   }
 
   function tile(n, now) {
@@ -267,7 +376,7 @@
 
   // ── Node ─────────────────────────────────────────────────────────────────
   function nodeView(name) {
-    api("/api/v1/node/" + encodeURIComponent(name)).then(function (d) {
+    api("/api/v1/node/" + encodeURIComponent(name) + (state.days === "365" ? "?days=365" : "")).then(function (d) {
       chrome(true, { wazuh: d.wazuh_status });
       var head = [h("a", { class: "back", href: "#/", text: "← Fleet" }),
         h("div", { class: "node-head" }, h("h1", { text: d.node }), pill(d.summary ? d.summary.state : "never", stateLabel(d.summary ? d.summary.state : "never")))];
@@ -284,7 +393,9 @@
         panel("Health", "span-4", healthPanel(r)),
         panel("Versions", "span-4", kv([["WordPress", (r.versions || {}).wordpress], ["PHP", (r.versions || {}).php], ["MariaDB", (r.versions || {}).mariadb], ["WASP", r.wasp_release]])),
         panel("Backups", "span-4", backupPanel(r.backups || {})),
-        panel("Last 30 days", "span-12", sparks(d.history || [])),
+        panel(d.history_days === 365 ? "Last year" : "Last 30 days", "span-12", h("div", null, h("div", { class: "seg small", role: "group", "aria-label": "Period" }, [["30", "30 days"], ["365", "1 year"]].map(function (x) {
+          return h("button", { type: "button", class: String(d.history_days || 30) === x[0] ? "on" : "", text: x[1], onclick: function () { state.days = x[0]; remember(); nodeView(name); } });
+        })), sparks(d.history || []))),
         panel("Vulnerabilities", "span-8", vulnPanel(r.vulns || {})),
         panel("CrowdSec", "span-4", crowdsecPanel(r.crowdsec || {})),
         panel("Malware", "span-6", malwarePanel(r.malware || {})),
@@ -502,17 +613,44 @@
   }
 
   // ── Compliance matrix ────────────────────────────────────────────────────
+  /** The lowest score each client (or site) has in each framework, the lowest first. */
+  function scoreTable(fws, fleet, byClient) {
+    var by = {};
+    fleet.forEach(function (n) { var c = byClient ? n.client || "" : n.node; (by[c] = by[c] || []).push(n); });
+    function least(l, id) { var x = null; l.forEach(function (n) { var v = (n.compliance || {})[id]; if (v !== null && v !== undefined && (x === null || v < x)) x = v; }); return x; }
+    var keys = Object.keys(by).sort(function (a, b) { var x = low(by[a]), y = low(by[b]); return (x === null ? 101 : x) - (y === null ? 101 : y) || a.localeCompare(b); });
+    return h("div", { class: "panel" }, h("p", { class: "note", text: byClient ? "The lowest score among each client's sites. Open a client to see every control." : "The lowest first. Open a site to see its evidence." }),
+      grid([[byClient ? "Client" : "Site"]].concat(byClient ? [["Sites", "opt"]] : [], fws.map(function (f) { return [FW_SHORT[f.id] || f.name]; })), keys.map(function (c) {
+        var l = by[c], open = function () { if (!byClient) { location.hash = to(l[0]); return; } if (!c) { state.cview = "table"; } state.client = c; remember(); complianceView(); };
+        return h("tr", { class: "go", onclick: open }, h("td", null, h("button", { type: "button", class: "open" }, h("b", { text: byClient ? c || "No client named" : name(l[0]) }))),
+          byClient ? h("td", { class: "mono opt", text: l.length }) : null, fws.map(function (f) { return h("td", null, score(least(l, f.id))); }));
+      })));
+  }
   function complianceView() {
-    api("/api/v1/frameworks").then(function (fws) {
-      var list = fws.frameworks || [];
+    Promise.all([api("/api/v1/frameworks"), api("/api/v1/fleet")]).then(function (got) {
+      var list = got[0].frameworks || [], fleet = got[1].nodes || [];
+      var clients = Array.from(new Set(fleet.map(function (n) { return n.client || ""; }))).filter(Boolean).sort();
+      if (state.client && clients.indexOf(state.client) < 0) state.client = "";
       if (!list.some(function (f) { return f.id === state.fw; })) state.fw = list.length ? list[0].id : "";
-      return api("/api/v1/compliance/" + encodeURIComponent(state.fw)).then(function (d) {
+      // One client at a time, or everybody: the same choice as on the Fleet page, and seen here (2.10).
+      var pickC = h("select", { "aria-label": "Client" }, h("option", { value: "", text: "All clients" }), clients.map(function (c) { return h("option", { value: c, text: c, selected: c === state.client }); }));
+      pickC.addEventListener("change", function () { state.client = pickC.value; remember(); complianceView(); });
+      var many = fleet.length > BIG && !state.client, mode = many ? state.cview || "scores" : "";
+      var bar = h("div", { class: "toolbar" }, clients.length > 1 ? pickC : null, many ? h("div", { class: "seg", role: "group", "aria-label": "Layout" }, [["scores", "Scores"], ["table", "Every control"]].map(function (x) {
+        return h("button", { type: "button", class: mode === x[0] ? "on" : "", text: x[1], onclick: function () { state.cview = x[0]; remember(); complianceView(); } });
+      })) : null);
+      if (mode === "scores") {
+        chrome(true, got[1]);
+        show([h("h1", { text: "Compliance" }), h("p", { class: "disclaimer", text: got[0].disclaimer || "A pass means a WASP VM reported the technical evidence for a control. It does not mean the site, the client or the MSP is compliant." }), bar, scoreTable(list, fleet, clients.length > 1)]);
+        return schedule(complianceView);
+      }
+      return api("/api/v1/compliance/" + encodeURIComponent(state.fw) + (state.client ? "?client=" + encodeURIComponent(state.client) : "")).then(function (d) {
         chrome(true, null);
         var tabs = h("div", { class: "tabs", role: "tablist" }, list.map(function (f) {
           return h("button", { type: "button", role: "tab", class: f.id === state.fw ? "on" : "", "aria-selected": f.id === state.fw ? "true" : "false",
             text: f.name, onclick: function () { state.fw = f.id; remember(); complianceView(); } });
         }));
-        var fw = d.framework, nodes = (d.nodes || []).filter(function (n) { return !state.client || (n.client || "") === state.client; });
+        var fw = d.framework, nodes = d.nodes || [];
         var thead = h("tr", null, h("th", { text: "Control" }), nodes.map(function (n) {
           // Upright while there is room; many sites are turned on their side.
           return h("th", { class: "node" + (nodes.length > 8 ? " tall" : ""), title: (n.client ? n.client + " / " : "") + n.node },
@@ -535,6 +673,7 @@
         show([
           h("h1", { text: "Compliance" }),
           h("p", { class: "disclaimer", text: d.disclaimer }),
+          bar.firstChild ? bar : null,
           tabs,
           fw.scope ? h("p", { class: "muted", text: "Scope: " + fw.scope }) : null,
           nodes.length ? h("div", { class: "panel tbl-wrap" }, h("table", { class: "matrix" }, h("thead", null, thead), h("tbody", null, scoreRow, rows))) :

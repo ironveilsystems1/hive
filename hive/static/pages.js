@@ -80,11 +80,11 @@ window.HIVE_PAGES = function (k) {
       }
       function parse(list) {
         return list.map(function (a) {
-          var e = { t: a[0], ip: a[1], cn: a[2], lat: a[3], lon: a[4], net: a[5], what: a[6], site: a[7], hits: a[8], blocked: a[9], kind: A.kindOf(a[6]) };
+          var e = { t: a[0], ip: a[1], cn: a[2], lat: a[3], lon: a[4], net: a[5], what: a[6], site: a[7], hits: a[8], blocked: a[9], place: a[10], kind: A.kindOf(a[6]) };
           var p = map.place(e); e.x = p ? p[0] : null; e.y = p ? p[1] : null; return e;
         }).reverse().filter(function (e) { return !site || e.site === site; });
       }
-      map = A.Map(canvas, { home: d.home,
+      map = A.Map(canvas, { places: d.places,
         onshow: row, onrewind: function () { k.clear(feed); },
         onhead: function (t) { clk.textContent = clock(t); play.style.left = (100 * (t - from) / (now - from)) + "%"; },
         onhover: function (c, x, y) {
@@ -125,6 +125,7 @@ window.HIVE_PAGES = function (k) {
         wall,
         // No attacks and "could not look" must not look the same.
         d.blind && d.blind.length ? h("p", { class: "note meh", text: "Not in the picture: " + d.blind.map(function (b) { return b[0] + " (" + ({ silent: "no recent report", failed: "cannot ask its CrowdSec", cut: "more than it could send" }[b[1]] || b[1]) + ")"; }).join(", ") + "." }) : null,
+        d.landed ? k.panel("Which location", "gap-b", bars(d.landed, function (s) { return s || "no location named"; })) : null,
         h("div", { class: "grid four" },
           k.panel("From", "span-3", bars(d.countries.slice(0, 10), country)),
           k.panel("What they tried", "span-3", bars(d.kinds.slice(0, 10), short)),
@@ -153,9 +154,12 @@ window.HIVE_PAGES = function (k) {
   function vulns() {
     api("/api/v1/vulns").then(function (d) {
       k.chrome(true, null);
-      var box = h("div"), S = {}, c = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }, ex = 0, na = 0;
+      // The server sends each flaw once, with the sites it is on (2.10).
+      var c = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 }, ex = 0, na = 0, all = 0, diff = d.findings.length;
+      d.findings.forEach(function (f) { all += f.nodes.length; if (f.na) { na++; return; } c[f.severity] = (c[f.severity] || 0) + 1; if (f.exploited) ex++; });
+      d.findings = [].concat.apply([], d.findings.map(function (f) { return f.nodes.map(function (n) { return Object.assign({}, f, { node: n, nodes: undefined }); }); }));
+      var box = h("div"), S = {};
       d.sites.forEach(function (s) { S[s.node] = s; });
-      d.findings.forEach(function (f) { if (f.na) { na++; return; } c[f.severity] = (c[f.severity] || 0) + 1; if (f.exploited) ex++; });
       var q = h("input", { type: "search", placeholder: "CVE, plugin or site", value: sq, "aria-label": "Filter" });
       function nm(n) { return (S[n] && S[n].domain) || n; }
       function draw() {
@@ -166,34 +170,70 @@ window.HIVE_PAGES = function (k) {
         // A flaw nobody can use on that VM keeps its place in the list, last, with the reason.
         function line(x, told) { return [x.na ? h("span", { class: "muted", text: x.severity.toLowerCase() }) : k.sevSpan(x.severity), cve(x.cve), h("div", null, h("b", { text: x.component }), x.exploited ? h("span", { class: "tag bad", text: "used in attacks now" }) : null, x.na && !told ? h("span", { class: "tag ok", text: "not affected" }) : null, x.title || (x.na && !told) ? h("div", { class: "note", text: x.na || x.title }) : null)]; }
         function fix(x) { return x.fix ? h("span", { class: "good mono", text: x.fix }) : h("span", { class: "muted", text: x.where === "WordPress" ? "not named" : "none yet" }); }
+        function part(l, none) { return table(["Severity", "CVE", "In", "Fixed in", "Part"], l.map(function (x) { return line(x, true).concat([fix(x), h("span", { class: "muted", text: x.where })]); }), none); }
+        function offs(off) {
+          return Object.keys(off).map(function (w) {
+            return h("details", sev === "na" ? { class: "off", open: "" } : { class: "off" }, h("summary", null, h("span", { class: "tag ok", text: "not affected" }), num(off[w].length) + (off[w].length === 1 ? " flaw in " : " flaws in ") + off[w][0].where, h("div", { class: "note", text: w })), part(off[w]));
+          });
+        }
+        function sitesOf(l) {
+          var tags = function () { return h("div", { class: "tags" }, l.map(function (n) { return h("a", { class: "tag", href: "#/node/" + encodeURIComponent(n), text: nm(n) }); })); };
+          return l.length <= 6 ? tags() : h("details", { class: "off" }, h("summary", null, l.length === d.sites.length ? "All " + num(l.length) + " sites" : num(l.length) + " of " + num(d.sites.length) + " sites"), tags());
+        }
         if (by === "cve") {
           var g = {}; rows.forEach(function (x) { var key = (x.na ? "~" : "") + (x.cve || x.title) + "|" + x.component.replace(/ [\d.r-]+$/, ""); (g[key] = g[key] || { x: x, on: {} }).on[x.node] = 1; });
           box.appendChild(h("div", { class: "panel" }, table(["Severity", "CVE", "In", "Fixed in", "Sites"], Object.keys(g).map(function (key) {
-            return line(g[key].x).concat([fix(g[key].x), h("div", { class: "tags" }, Object.keys(g[key].on).map(function (n) { return h("a", { class: "tag", href: "#/node/" + encodeURIComponent(n), text: nm(n) }); }))]);
+            return line(g[key].x).concat([fix(g[key].x), sitesOf(Object.keys(g[key].on))]);
           }), "No known flaw matches.")));
           return;
         }
-        var clean = [];
+        // What several servers have in common, once for all of them: every VM runs the
+        // same images, and 100 sites were 112 screens of the same 23 lines (2.10).
+        var clean = [], only = [], common = {}, on = {}, shared = {}, mineOf = {};
+        rows.forEach(function (x) {
+          (mineOf[x.node] = mineOf[x.node] || []).push(x);
+          if (x.where === "WordPress") return;
+          var key = [x.where, x.cve, x.component, x.na || ""].join("|"); x.key = key; (on[key] = on[key] || { x: x, nodes: [] }).nodes.push(x.node);
+        });
+        if (d.sites.length > 2) Object.keys(on).forEach(function (key) {
+          if (on[key].nodes.length < 3) return;
+          shared[key] = 1; var set = on[key].nodes.slice().sort().join(" "); (common[set] = common[set] || { nodes: on[key].nodes, l: [] }).l.push(on[key].x);
+        });
+        Object.keys(common).sort(function (a, b) { return common[b].nodes.length - common[a].nodes.length || common[b].l.length - common[a].l.length; }).forEach(function (set) {
+          var g = common[set], hot = g.l.filter(function (x) { return !x.na; }), off = {};
+          g.l.forEach(function (x) { if (x.na) (off[x.na] = off[x.na] || []).push(x); });
+          box.appendChild(h("section", { class: "panel gap" },
+            h("div", { class: "page-head" }, h("h1", { text: "The servers under " + (g.nodes.length === d.sites.length ? "all " : "") + num(g.nodes.length) + " sites" }), h("span", { class: "muted", text: "the same on each, listed once" })),
+            sitesOf(g.nodes), hot.length ? part(hot) : sev === "na" ? null : h("p", { class: "muted", text: "No high or critical flaw that anybody could use." }), offs(off)));
+        });
         d.sites.forEach(function (s) {
-          var mine = rows.filter(function (x) { return x.node === s.node; });
+          var all = mineOf[s.node] || [], mine = all.filter(function (x) { return !shared[x.key]; }), hid = all.length - mine.length;
+          if (!mine.length && hid) { only.push(s); return; }
           if (!mine.length && (f || sev !== "all")) return;
           var old = !s.at || d.now - s.at > 48 * 3600;
           if (!mine.length && !old && s.result === "complete" && s.host_at) { clean.push(s); return; }
           var wp = mine.filter(function (x) { return x.where === "WordPress"; }), srv = mine.filter(function (x) { return x.where !== "WordPress"; });
           var hot = srv.filter(function (x) { return !x.na; }), off = {};
           srv.forEach(function (x) { if (x.na) (off[x.na] = off[x.na] || []).push(x); });
-          function part(l, none) { return table(["Severity", "CVE", "In", "Fixed in", "Part"], l.map(function (x) { return line(x, true).concat([fix(x), h("span", { class: "muted", text: x.where })]); }), none); }
           box.appendChild(h("section", { class: "panel gap" },
             h("div", { class: "page-head" }, h("h1", null, h("a", { href: "#/node/" + encodeURIComponent(s.node), text: s.domain || s.node })),
               h("span", { class: old || s.result !== "complete" ? "bad" : "muted", text: s.at ? (s.result === "complete" ? "" : "scan " + s.result + ", ") + "scanned " + ago(s.at) : s.result === "never" ? "waiting for its first report" : "not scanned yet; the scan runs daily" })),
             h("h2", { text: "WordPress, plugins and themes" }), table(["Severity", "CVE", "In", "Fixed in"], wp.map(function (x) { return line(x).concat([fix(x)]); }), "No known flaw in what is installed."),
             h("h2", { class: "sub", text: "The server under it" + (s.host_at ? ", scanned " + ago(s.host_at) : "") }),
             srv.length && !hot.length ? (sev === "na" ? null : h("p", { class: "muted", text: "No high or critical flaw that anybody could use." })) :
-              part(hot, s.host_at ? "No high or critical flaw with a fix." : "Not reported (WASP 10.80 and later)."),
-            Object.keys(off).map(function (w) {
-              return h("details", sev === "na" ? { class: "off", open: "" } : { class: "off" }, h("summary", null, h("span", { class: "tag ok", text: "not affected" }), num(off[w].length) + (off[w].length === 1 ? " flaw in " : " flaws in ") + off[w][0].where, h("div", { class: "note", text: w })), part(off[w]));
-            })));
+              part(hot, hid ? "Only what is listed above for several sites." : s.host_at ? "No high or critical flaw with a fix." : "Not reported (WASP 10.80 and later)."),
+            offs(off)));
         });
+        // A scan that is late or did not finish is said out loud; the rest is one line.
+        function old(s) { return !s.at || d.now - s.at > 48 * 3600 || s.result !== "complete"; }
+        function tags(l) { return h("div", { class: "tags" }, l.map(function (s) {
+          return h("a", { class: "tag big-tag", href: "#/node/" + encodeURIComponent(s.node) }, (s.domain || s.node) + "  ", h("span", { class: old(s) ? "bad" : "muted", text: (s.result === "complete" ? "" : "scan " + s.result + ", ") + (s.at ? ago(s.at) : "not scanned") }));
+        })); }
+        if (only.length) {
+          var late = only.filter(old), fine = only.filter(function (s) { return !old(s); });
+          box.appendChild(k.panel("Nothing of their own, only what is listed above", "gap", h("div", null, late.length ? tags(late) : null,
+            fine.length > 12 ? h("details", { class: "off" }, h("summary", null, num(fine.length) + " sites, each scanned in the last two days"), tags(fine)) : tags(fine))));
+        }
         if (clean.length) box.appendChild(k.panel("Nothing known on these", "gap", h("div", { class: "tags" }, clean.map(function (s) {
           return h("a", { class: "tag big-tag", href: "#/node/" + encodeURIComponent(s.node) }, h("span", { class: "good", text: "✓ " }), (s.domain || s.node) + "  ", h("span", { class: "muted", text: ago(s.at) }));
         }))));
@@ -203,6 +243,7 @@ window.HIVE_PAGES = function (k) {
       draw();
       k.show([h("div", { class: "page-head" }, h("h1", { text: "Known flaws" })),
         h("div", { class: "kpis" }, kpi(ex, "Used in attacks now", ex ? "critical" : "zero"), kpi(c.CRITICAL, "Critical", c.CRITICAL ? "critical" : "zero"), kpi(c.HIGH, "High", c.HIGH ? "warning" : "zero"), kpi((c.MEDIUM || 0) + (c.LOW || 0), "Medium and low", ""), kpi(na, "Not affected", ""), kpi(d.sites.length, "Sites", "")),
+        all > diff ? h("p", { class: "note", text: "Each flaw is counted once. Counted again on every site it is on, they are " + num(all) + "." }) : null,
         na ? h("p", { class: "note", text: "Not affected: the program with the flaw is there, but nothing can reach it on that VM. Each VM checks its own reason at every daily scan; if it no longer holds, the flaw counts again." }) : null,
         h("div", { class: "toolbar" }, q, seg([["site", "By site"], ["cve", "By flaw"]], by, "Group", function (v) { by = v; vulns(); }),
           seg([["all", "All"], ["ch", "Critical and high"], ["ex", "Used in attacks"], ["na", "Not affected"]], sev, "Severity", function (v) { sev = v; vulns(); })), box]);

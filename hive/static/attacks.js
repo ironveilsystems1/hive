@@ -41,7 +41,8 @@
     var g = canvas.getContext("2d"), land = document.createElement("canvas"), lg = land.getContext("2d");
     var W = 0, H = 0, S = 1, dpr = 1, raf = 0, last = 0, dead = false;
     var ev = [], from = 0, to = 1, head = 0, next = 0, hold = 0, arcs = [], rings = [], marks = {}, heat = {}, hmax = 1, over = "";
-    var home = opt.home ? project(opt.home.lon, opt.home.lat) : null;
+    // Each location of the fleet, the default one first: it can be missing (2.10).
+    var homes = (opt.places || []).map(function (p) { return p ? { at: project(p.lon, p.lat), name: p.name } : null; });
     var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     var LOOP = 100;    // seconds for the whole period
 
@@ -67,12 +68,13 @@
     function launch(e, fresh) {
       var key = Math.round(e.x / 4) + ":" + Math.round(e.y / 4), m = marks[key] || (marks[key] = { x: e.x, y: e.y, n: 0, kind: e.kind, hot: 0 });
       m.n++; m.kind = e.kind; m.hot = 1;
-      if (home && arcs.length < 90) arcs.push({ x: e.x, y: e.y, k: e.kind, t: 0, v: fresh ? 0.55 : 0.75 + Math.random() * 0.35, fresh: fresh, bend: 0.18 + Math.random() * 0.12 });
+      var hm = homes[e.place || 0], home = hm && hm.at;
+      if (home && arcs.length < 90) arcs.push({ to: home, x: e.x, y: e.y, k: e.kind, t: 0, v: fresh ? 0.55 : 0.75 + Math.random() * 0.35, fresh: fresh, bend: 0.18 + Math.random() * 0.12 });
       else if (!home) rings.push({ x: e.x, y: e.y, k: e.kind, t: 0, r: 16 });
       if (opt.onshow) opt.onshow(e, fresh);
     }
     function along(a, t) {
-      var mx = (a.x + home[0]) / 2, d = Math.hypot(a.x - home[0], a.y - home[1]), my = (a.y + home[1]) / 2 - d * a.bend - 8, u = 1 - t;
+      var home = a.to, mx = (a.x + home[0]) / 2, d = Math.hypot(a.x - home[0], a.y - home[1]), my = (a.y + home[1]) / 2 - d * a.bend - 8, u = 1 - t;
       return [X(u * u * a.x + 2 * u * t * mx + t * t * home[0]), Y(u * u * a.y + 2 * u * t * my + t * t * home[1])];
     }
     function frame(now) {
@@ -115,7 +117,7 @@
           g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]); g.stroke(); p = q;
         }
         if (a.t < 1) { g.fillStyle = "rgba(255,255,255,.95)"; g.beginPath(); g.arc(p[0], p[1], a.fresh ? 2.4 : 1.6, 0, TAU); g.fill(); }
-        else if (!a.hit) { a.hit = 1; rings.push({ x: home[0], y: home[1], k: a.k, t: 0, r: a.fresh ? 34 : 17 }); }
+        else if (!a.hit) { a.hit = 1; rings.push({ x: a.to[0], y: a.to[1], k: a.k, t: 0, r: a.fresh ? 34 : 17 }); }
         return a.t < 1.38;
       });
       rings = rings.filter(function (r) {
@@ -125,12 +127,20 @@
         return r.t < 1;
       });
       g.globalCompositeOperation = "source-over";
-      if (home) {
-        var hx = X(home[0]), hy = Y(home[1]), b = 0.5 + 0.5 * Math.sin(now / 700);
+      var named = [];
+      homes.forEach(function (o) {
+        if (!o) return;
+        var home = o.at, hx = X(home[0]), hy = Y(home[1]), b = 0.5 + 0.5 * Math.sin(now / 700);
         g.fillStyle = "rgba(186,117,23," + (0.14 + 0.1 * b) + ")"; hex(hx, hy, 11 + 2 * b); g.fill();
         g.fillStyle = "#dd9c3f"; hex(hx, hy, 5); g.fill();
-        if (opt.home.name) { g.font = "600 11px system-ui, sans-serif"; g.fillStyle = "rgba(0,0,0,.7)"; g.fillText(opt.home.name, hx + 13, hy + 5); g.fillStyle = "#f5e3b0"; g.fillText(opt.home.name, hx + 12, hy + 4); }
-      }
+        if (o.name) {
+          // Two places close together: the second name goes under the first.
+          var ty = hy + 4;
+          while (named.some(function (p) { return Math.abs(p[0] - hx) < 90 && Math.abs(p[1] - ty) < 13; })) ty += 13;
+          named.push([hx, ty]);
+          g.font = "600 11px system-ui, sans-serif"; g.fillStyle = "rgba(0,0,0,.7)"; g.fillText(o.name, hx + 13, ty + 1); g.fillStyle = "#f5e3b0"; g.fillText(o.name, hx + 12, ty);
+        }
+      });
     }
     function hex(x, y, r) { g.beginPath(); for (var i = 0; i < 6; i++) g.lineTo(x + r * Math.sin(i * TAU / 6), y - r * Math.cos(i * TAU / 6)); g.closePath(); }
     function at(px, py) {
