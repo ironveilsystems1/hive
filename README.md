@@ -9,21 +9,22 @@ you today, who is attacking, which flaws are open, and which controls are on.
 [The guide](docs/HIVE.md) · [What changed](CHANGELOG.md) · [WASP](https://github.com/ironveilsystems1/WASP) · [Support the work](https://ko-fi.com/ironveilsystems)
 </div>
 
-![The attack map, with made-up sites and documentation addresses](docs/hive-attacks.webp)
+![The attack map with three locations, made-up sites and documentation addresses](docs/hive-attacks.webp)
 
 ## What you see
 
 | Page | It answers |
 |---|---|
 | **Fleet** | Which site needs me? Health, flaws, malware, file integrity, backups, and what is open. A site that stops reporting turns stale after 45 minutes. A few sites are tiles; many are a list of clients, the worst first, with a map of one hexagon a site |
-| **Attacks** | Who, from where, at which site, and was it blocked? A live map, a year of history, and a log you can search or download |
+| **Attacks** | Who, from where, at which site, and was it blocked? A live map with each of your locations on it, a year of history, and a log you can search or download |
 | **Flaws** | Every known flaw by site or by CVE, with the fix. What several servers share is listed once. One nobody can use there is marked, with the reason |
 | **Library** | Paid themes and plugins, signed by you, that each site fetches and checks itself |
 | **Compliance** | The same evidence against CIS v8, PCI DSS, HIPAA, SOC 2 and NIST, and plainly what a site cannot show |
 | **Wazuh** | What your SIEM sees of the same machines, if you have one |
-| **Users** | Administrators and viewers, each with a password and an authenticator |
+| **Report** | A month for a client on paper: what was tried, from where, what was stopped, and how each site held up. By client, site or word; as a PDF or as numbers |
+| **Users** | Administrators, viewers, and clients who see their own sites only, each with a password and an authenticator |
 
-![The fleet view, with made-up sites](docs/hive-fleet.png)
+![The fleet: clients with the worst on top, a map of one hexagon a site, and a client opened to its sites. Made-up sites](docs/hive-fleet.webp)
 
 ## It looks, and cannot touch
 
@@ -53,6 +54,32 @@ Every connection is opened by a site. The Hive holds no password, key or token t
 2. A site broken into: it cannot fill the disk. The Hive broken into: it cannot get into a site.
 3. A site broken into: it cannot write for another site. The Hive broken into: it cannot slip a site a changed plugin.
 4. A site broken into: wazuh, and silence, give it away. The Hive broken into: the sites go on, and warn you themselves.
+
+</details>
+<!-- /diagram -->
+
+## A month, for the client
+
+Choose a month and a client, and the Hive writes what happened in plain words, with the numbers, the map,
+and a line for each site that shows every day of it. Print it, or save it as a PDF: your browser makes the
+file, so nothing goes to a third party. It says what it does not know: a day without reports is grey, and a
+comparison with the month before appears only if the Hive was there for it.
+
+![Choosing a client and a month: the report writes itself. Made-up sites and documentation addresses](docs/hive-report.webp)
+
+A client can have a sign-in of its own, too. It sees nothing until you tick what it may see.
+
+<!-- diagram:clients -->
+<img src="docs/diagrams/clients.svg" alt="What a client sees. The clinic signs in. An administrator has ticked what it may see. Its own sites are on the page: health, flaws, scores. An attack goes to the client it was aimed at, whoever sent the alert. It asks for the law firm&#x27;s site. The answer is the one for a site that does not exist. Once a month, the same numbers as a report. You save it as a PDF and send it, or the client makes its own." width="100%">
+
+<details><summary>The same in words</summary>
+
+1. The clinic signs in. An administrator has ticked what it may see.
+2. Its own sites are on the page: health, flaws, scores.
+3. An attack goes to the client it was aimed at, whoever sent the alert.
+4. It asks for the law firm's site. The answer is the one for a site that does not exist.
+5. Once a month, the same numbers as a report.
+6. You save it as a PDF and send it, or the client makes its own.
 
 </details>
 <!-- /diagram -->
@@ -133,8 +160,8 @@ report is only what a site says about itself, and the page tells you so.
 On the Proxmox host, as root, from a signed release:
 
 ```sh
-scp wasp-hive-2.10.tar.gz root@pve:/root/     # from your workstation
-tar -xzf wasp-hive-2.10.tar.gz && cd wasp-hive-2.10
+scp wasp-hive-2.11.tar.gz root@pve:/root/     # from your workstation
+tar -xzf wasp-hive-2.11.tar.gz && cd wasp-hive-2.11
 apt install -y minisign                       # if the host lacks it
 ./install.sh
 ```
@@ -179,7 +206,7 @@ Signed with the same minisign key as WASP (`WASP_PUBKEY` in `install.sh`;
 also published at `minisign._wasp.ironveil.systems`). Check a download:
 
 ```sh
-minisign -Vm wasp-hive-2.10.tar.gz -P <key from install.sh>
+minisign -Vm wasp-hive-2.11.tar.gz -P <key from install.sh>
 ```
 
 ## Licence

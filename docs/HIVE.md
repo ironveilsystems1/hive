@@ -233,14 +233,46 @@ administrator's own authenticator.
   code is all there is: read it to them, or hand it over.
 - **Disable, enable, remove**, and change what somebody may do.
 
-| | Administrator | Viewer |
-|---|---|---|
-| Fleet, attacks, flaws, Wazuh, compliance | all sites | all sites |
-| Library | add, remove | look |
-| Users | yes | no |
+| | Administrator | Viewer | Client (2.11) |
+|---|---|---|---|
+| Fleet, attacks, flaws, compliance, report | all sites | all sites | the sites of the clients you tick |
+| Wazuh | yes | yes | no |
+| Library | add, remove | look | no |
+| Users, and the list of sign-ins | yes | no | no |
 
-**A viewer sees every client's sites.** There is no account yet that sees one client only, so
-do not give a client a sign-in.
+**A viewer sees every client's sites.** For somebody at a client, choose **Client**.
+
+### A client's own account (2.11)
+
+<!-- diagram:clients -->
+<img src="diagrams/clients.svg" alt="What a client sees. The clinic signs in. An administrator has ticked what it may see. Its own sites are on the page: health, flaws, scores. An attack goes to the client it was aimed at, whoever sent the alert. It asks for the law firm&#x27;s site. The answer is the one for a site that does not exist. Once a month, the same numbers as a report. You save it as a PDF and send it, or the client makes its own." width="100%">
+
+<details><summary>The same in words</summary>
+
+1. The clinic signs in. An administrator has ticked what it may see.
+2. Its own sites are on the page: health, flaws, scores.
+3. An attack goes to the client it was aimed at, whoever sent the alert.
+4. It asks for the law firm's site. The answer is the one for a site that does not exist.
+5. Once a month, the same numbers as a report.
+6. You save it as a PDF and send it, or the client makes its own.
+
+</details>
+<!-- /diagram -->
+
+- **Nothing until you tick it.** The account sees the sites whose client name (`enroll --client`) you ticked, and
+  an account with nothing ticked sees an empty page. A site without a client name is nobody's.
+- **Checked on the server, at every request.** What you take away is gone at the next click. A new page of the Hive is
+  closed to these accounts until somebody opens it to them in the code.
+- **Attacks go by the site they were aimed at.** With one CrowdSec for several VMs, one client's server can send an
+  alert about another's site. That alert is shown to the client it concerns. An alert that names a site the Hive does
+  not know is shown to neither.
+- **A lie does not open a door.** A broken-into VM can claim another client's domain. From then on alerts about that
+  domain count only from each client's own VMs, so the liar sees nothing new.
+- **They do not see** the address a VM reports from, Wazuh, the library, your other locations on the map, or who else has
+  an account. They do see what their servers report: versions, open flaws, and which protections are on.
+
+A client reaches the Hive only if `DASHBOARD_CIDRS` lets them. **Do not open the Hive to the internet for this.** Give them a
+way in through your VPN, or send the report.
 
 Nobody can disable, remove or demote himself, so there is always an administrator. If the only
 one loses his phone: `hive-admin user-reset <name>` on the Hive's console. Users made before
@@ -327,6 +359,8 @@ Past a limit, only that VM's new data is refused. What is stored stays, and no o
 affected. The audit log gets `intake-limit` with the VM's name, once a day: **look at that VM**.
 
 ## Flaws marked "not affected" (2.4)
+
+![The Flaws page: what the servers share is listed once, then what each site has of its own](hive-flaws.png)
 
 A scanner lists what is in an image, not what runs. WASP 10.82 marks a flaw "not affected" when the
 program that carries it cannot be used by anybody on that VM. Three are known today:
@@ -657,9 +691,34 @@ removed in 4.8, and WASP's own scan is shown instead.
 
 ---
 
+## The report (2.11)
+
+**Report** makes one page on a period: a calendar month, the last 30 days, or two dates of your choice up to a year apart.
+Narrow it to a client, to one site, or to attacks that contain certain words: a country code (`NL`), a network, a part of
+the reason (`wordpress`). The address in the browser holds the choice, so a report can be a bookmark.
+
+![Choosing a client and a month: the report writes itself](hive-report.webp)
+
+- **Print or save as PDF** uses your browser. The controls stay off the paper.
+- **Its attacks as CSV** is every attack the report counts, one a line. There is no limit on the rows (before 2.11 a
+  download stopped at 200,000 and did not say so).
+- **List the addresses** is off by default: privacy law may count them as personal data.
+- **Sign-ins and changes as CSV** is the Hive's own log, for administrators.
+
+What the numbers mean:
+
+| | |
+|---|---|
+| Attack | one alert from CrowdSec, often many requests |
+| Refused or banned | the request was answered with a 403, or the address was banned |
+| Health, day by day | the worst state of each day (UTC). Kept as one small line a day since 2.11, and filled in once from the reports a Hive already had |
+| Open flaws | critical and high ones in WordPress, plugins and themes, on the last day of the period, and on the first if that differs |
+| Now, Lowest score | today's, whatever the period |
+| More or fewer than before | shown only if the Hive had attacks from the whole period before |
+
 ## Compliance
 
-![A framework across the fleet](hive-compliance.png)
+![The lowest score of each client, for each framework](hive-compliance.png)
 
 **This is evidence mapping, not certification.** A pass means a WASP VM
 reported the technical evidence for that control. It does not mean the site,

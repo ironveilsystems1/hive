@@ -136,6 +136,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS accounts (
   name TEXT PRIMARY KEY, role TEXT NOT NULL DEFAULT 'viewer', setup_hash TEXT DEFAULT '',
   setup_until INTEGER DEFAULT 0, needs TEXT DEFAULT '', pending_totp TEXT DEFAULT '', last_login INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS days (
+  node TEXT NOT NULL, day INTEGER NOT NULL, worst INTEGER NOT NULL, n INTEGER NOT NULL,
+  crit INTEGER NOT NULL, high INTEGER NOT NULL, malware INTEGER NOT NULL, PRIMARY KEY (node, day));
 CREATE TABLE IF NOT EXISTS audit (
   at INTEGER NOT NULL, actor TEXT, action TEXT, detail TEXT, ip TEXT);
 CREATE TABLE IF NOT EXISTS wazuh (
@@ -176,6 +179,8 @@ class Store:
             c.executescript(SCHEMA)
             if old:
                 c.execute("INSERT OR IGNORE INTO accounts (name, role) SELECT name, 'admin' FROM users")
+            if "clients" not in [r["name"] for r in c.execute("PRAGMA table_info(accounts)")]:     # 2.11
+                c.execute("ALTER TABLE accounts ADD COLUMN clients TEXT DEFAULT ''")
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -259,7 +264,7 @@ def totp_verify(secret_b32, code, last_step, now=None):
 # missing. What a reset takes away is gone at once, and the factor that was not
 # reset is still asked for, so the code alone is not enough to take an account.
 USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
-ROLES = ("admin", "viewer")
+ROLES = ("admin", "viewer", "client")    # client (2.11): only the clients named for him
 SETUP_HOURS = 72
 SETUP_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"     # nothing that looks like something else
 PW_MIN, PW_MAX = 12, 256
@@ -286,6 +291,26 @@ def issue_setup(c, name, needs):
               (sha256_hex(raw), until, ",".join(both), name))
     c.execute("DELETE FROM sessions WHERE user=?", (name,))
     return "-".join(raw[i:i + 5] for i in range(0, 20, 5)), until
+
+
+def count_day(c, node, at, rep):
+    """One line a site a day (2.11): its worst state, how many reports, and the
+    flaws in the last one. A monthly report reads these, not thousands of reports,
+    and they stay as they were when the reports themselves are thinned."""
+    s = summarise(rep, at, at, 1)
+    c.execute("INSERT INTO days VALUES (?,?,?,1,?,?,?) ON CONFLICT(node, day) DO UPDATE SET worst=MIN(worst, excluded.worst), "
+              "n=n+1, crit=excluded.crit, high=excluded.high, malware=MAX(malware, excluded.malware)",
+              (node, at // 86400, {"critical": 0, "warning": 1}.get(s["state"], 2), s["vulns"]["CRITICAL"], s["vulns"]["HIGH"],
+               s["malware"]["CRITICAL"]))
+
+
+def client_list(v):
+    """The clients an account may see, as kept in it. Anything odd: none."""
+    try:
+        v = json.loads(v or "[]")
+    except (ValueError, TypeError):
+        v = []
+    return [x for x in v if isinstance(x, str) and x][:500] if isinstance(v, list) else []
 
 
 def add_user(c, name, role):
@@ -1012,9 +1037,28 @@ class Hive:
             c.execute("DELETE FROM sessions WHERE expires < ?", (int(time.time()),))
             c.execute("DELETE FROM attacks WHERE at < ?", (int(time.time()) - int(self.cfg["ATTACK_DAYS"]) * 86400,))
             c.execute("DELETE FROM library_log WHERE at < ?", (cut,))
+            c.execute("DELETE FROM days WHERE day < ?", (cut // 86400,))
             c.execute("DELETE FROM intake WHERE day < ?", (int(time.time()) // 86400 - 7,))
             c.execute("DELETE FROM audit WHERE action='ingest-refused' AND at < ?", (cut,))
+        self.fill_days()
         self.thin(int(time.time()))
+
+    def fill_days(self):
+        """The days before 2.11, from the reports still here: once for each VM."""
+        with self.store.conn() as c:
+            todo = [r[0] for r in c.execute("SELECT DISTINCT node FROM reports r WHERE EXISTS (SELECT 1 FROM reports o WHERE o.node=r.node "
+                                            "AND o.received_at/86400 < COALESCE((SELECT MIN(day) FROM days d WHERE d.node=r.node), 1<<40))")]
+        for name in todo:
+            with self.store.conn() as c:
+                first = c.execute("SELECT COALESCE(MIN(day), 1<<40) FROM days WHERE node=?", (name,)).fetchone()[0]
+                span = [r[0] for r in c.execute("SELECT DISTINCT received_at/86400 FROM reports WHERE node=? AND received_at<? ORDER BY 1", (name, first * 86400))]
+            for d in reversed(span):        # newest first: stopped halfway, the next run goes on below
+                with self.store.lock, self.store.conn() as c:
+                    c.execute("DELETE FROM days WHERE node=? AND day=?", (name, d))
+                    for r in c.execute("SELECT received_at, body FROM reports WHERE node=? AND received_at>=? AND received_at<? ORDER BY received_at",
+                                       (name, d * 86400, (d + 1) * 86400)).fetchall():
+                        with contextlib.suppress(ValueError, TypeError, AttributeError, KeyError):
+                            count_day(c, name, r["received_at"], json.loads(r["body"]))
 
     def thin(self, now, most=20000):
         """One report an hour after REPORTS_ALL_DAYS, one a day after
@@ -1067,6 +1111,7 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "application/javascript; charset=utf-8"),
           "/map.js": ("map.js", "application/javascript; charset=utf-8"),
           "/pages.js": ("pages.js", "application/javascript; charset=utf-8"),
+          "/report.js": ("report.js", "application/javascript; charset=utf-8"),
           "/attacks.js": ("attacks.js", "application/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8"),
           "/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -1140,6 +1185,49 @@ def make_handler(hive):
                 r = c.execute("SELECT role FROM accounts WHERE name=?", (user,)).fetchone()
             return r["role"] if r else "viewer"
 
+        # ── Who may see what (2.11) ──────────────────────────────────────
+        # None: every site. A set of node names: those and nothing else. An account
+        # that is not an administrator or a viewer sees what it was given, so a role
+        # nobody knows sees nothing. Asked anew at each request: what is taken away
+        # is gone at once.
+        def _scope(self, user):
+            with hive.store.conn() as c:
+                a = c.execute("SELECT role, clients FROM accounts WHERE name=?", (user,)).fetchone()
+                if not a or a["role"] in ("admin", "viewer"):
+                    return None
+                mine = set(client_list(a["clients"]))
+                return frozenset(r["name"] for r in c.execute("SELECT name, client FROM nodes WHERE revoked=0") if r["client"] and r["client"] in mine)
+
+        @staticmethod
+        def _nodes(c, scope):
+            return [n for n in c.execute("SELECT * FROM nodes WHERE revoked=0 ORDER BY client, name").fetchall()
+                    if scope is None or n["name"] in scope]
+
+        def _domains(self, c):
+            """{node: its domain}, as its last report says."""
+            out = {}
+            for n in self._nodes(c, None):
+                r = hive.latest(c, n["name"])
+                try:
+                    d = str(json.loads(r["body"]).get("domain") or "").lower() if r else ""
+                except (ValueError, AttributeError):
+                    d = ""
+                out[n["name"]] = d[4:] if d.startswith("www.") else d
+            return out
+
+        def _mine(self, c, scope):
+            """The attacks a scope may see, as SQL. By the site that was attacked: with one
+            CrowdSec for several VMs, the VM that sent an alert need not be the one it
+            is about. A domain that a VM of somebody else claims too (a VM can lie)
+            counts only from the VMs in the scope."""
+            if scope is None:
+                return "1=1", []
+            doms = self._domains(c)
+            mine, theirs = {d for n, d in doms.items() if n in scope and d}, {d for n, d in doms.items() if n not in scope and d}
+            sure, both, own = sorted(mine - theirs), sorted(mine & theirs), sorted(scope)
+            marks = lambda x: ",".join("?" * len(x))    # noqa: E731
+            return ("(site IN (%s) OR (node IN (%s) AND (site='' OR site IN (%s))))" % (marks(sure), marks(own), marks(both)), sure + own + both)
+
         def _json(self, limit=4096):
             raw = self._body(limit)
             try:
@@ -1196,19 +1284,28 @@ def make_handler(hive):
                 return self._send(200, {"user": user, "role": self._role(user)})
             if path == "/api/v1/users":
                 return self.users(user, now)
+            scope = self._scope(user)
+            # A list of what a client may ask for, not of what he may not: a page made
+            # later is closed to him until somebody has thought about it.
+            if scope is not None and not re.fullmatch(r"/api/v1/(fleet|attacks|attacks/log|attacks\.csv|blocks|vulns|frameworks|monthly|node/[^/]+|compliance/[^/]+)", path):
+                return self._send(403, {"error": "not for this account"})
             if path == "/api/v1/fleet":
-                return self._send(200, self.fleet(now))
+                return self._send(200, self.fleet(now, scope))
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             if path == "/api/v1/attacks":
-                return self._send(200, self.attacks(now, q))
+                return self._send(200, self.attacks(now, q, scope))
             if path == "/api/v1/attacks/log":
-                return self._send(200, self.attack_log(now, q))
+                return self._send(200, self.attack_log(now, q, scope))
             if path == "/api/v1/attacks.csv":
-                return self.attack_csv(now, q, user)
+                return self.attack_csv(now, q, user, scope)
             if path == "/api/v1/blocks":
-                return self._send(200, self.blocks(now))
+                return self._send(200, self.blocks(now, scope))
             if path == "/api/v1/vulns":
-                return self._send(200, self.vulns(now))
+                return self._send(200, self.vulns(now, scope))
+            if path == "/api/v1/monthly":
+                return self.monthly(now, q, scope)
+            if path == "/api/v1/audit.csv":
+                return self.audit_csv(now, user)
             if path == "/api/v1/wazuh":
                 return self._send(200, {"status": hive.wazuh.status, "view": hive.wazuh.overview,
                                         "dashboard": cfg["WAZUH_DASHBOARD"] if cfg["WAZUH_DASHBOARD"].startswith("https://") else ""})
@@ -1221,19 +1318,19 @@ def make_handler(hive):
             m = re.fullmatch(r"/api/v1/node/([A-Za-z0-9._-]{1,64})", path)
             if m:
                 q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-                return self.node(m.group(1), now, 365 if q.get("days") == ["365"] else 30)
+                return self.node(m.group(1), now, 365 if q.get("days") == ["365"] else 30, scope)
             m = re.fullmatch(r"/api/v1/compliance/([a-z0-9]{1,16})", path)
             if m:
                 q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-                return self.matrix(m.group(1), now, (q.get("client") or [None])[0])
+                return self.matrix(m.group(1), now, (q.get("client") or [None])[0], scope)
             return self._send(404, {"error": "not found"})
 
-        def fleet(self, now):
+        def fleet(self, now, scope=None):
             stale = int(cfg["STALE_MINUTES"])
             out = []
             with hive.store.conn() as c:
                 checks = {r["domain"]: r for r in c.execute("SELECT * FROM linkcheck")}
-                for n in c.execute("SELECT * FROM nodes WHERE revoked=0 ORDER BY client, name").fetchall():
+                for n in self._nodes(c, scope):
                     r = hive.latest(c, n["name"])
                     item = {"node": n["name"], "client": n["client"]}
                     if r:
@@ -1246,11 +1343,11 @@ def make_handler(hive):
                     else:
                         item.update({"state": "never", "compliance": {}})
                     out.append(item)
-            return {"generated_at": int(now), "nodes": out, "wazuh": hive.wazuh.status,
-                    "linkcheck": hive.links.status, "stale_minutes": stale}
+            return {"generated_at": int(now), "nodes": out, "wazuh": hive.wazuh.status if scope is None else None,
+                    "linkcheck": hive.links.status if scope is None else None, "stale_minutes": stale}
 
         # ── 2.0 ──────────────────────────────────────────────────────────
-        def attacks(self, now, q):
+        def attacks(self, now, q, scope=None):
             """after=SEQ: only what arrived since, for the live map."""
             def num(k, d, hi):
                 return _n((q.get(k) or [d])[0], 0, hi, int, d)
@@ -1275,31 +1372,35 @@ def make_handler(hive):
                 def spot(r):
                     mine = at_node.get(r["node"], 0)
                     return mine if (r["node"], r["site"]) in own else at_site.get(r["site"], mine)
+                mine, own_args = self._mine(c, scope)
+                if scope is not None:       # the other locations are not his to know
+                    seen = {at_node.get(n, 0) for n in scope}
+                    spots = [p if i in seen else None for i, p in enumerate(spots)]
                 seq = c.execute("SELECT COALESCE(MAX(seq),0) FROM attacks").fetchone()[0]
-                rows = c.execute("SELECT * FROM attacks WHERE at>=? AND seq>? ORDER BY at DESC LIMIT 3000", (cut, after)).fetchall()
+                rows = c.execute("SELECT * FROM attacks WHERE at>=? AND seq>? AND " + mine + " ORDER BY at DESC LIMIT 3000", [cut, after] + own_args).fetchall()
                 out = {"now": int(now), "seq": seq, "hours": hours, "places": [p and {k: p[k] for k in ("lat", "lon", "name")} for p in spots],
                        "events": [[r["at"], r["ip"], r["cn"], round(r["lat"] or 0, 2), round(r["lon"] or 0, 2), r["net"], r["what"],
                                    r["site"], r["hits"], outcome(r), spot(r)] for r in rows]}
                 if after:
                     return out
-                t = c.execute("SELECT COUNT(*) n, COUNT(DISTINCT ip) ips, COALESCE(SUM(blocked=1 OR " + WAF_SQL + "),0) b FROM attacks WHERE at>=?", (cut,)).fetchone()
-                out["kept"] = {"days": int(cfg["ATTACK_DAYS"]), "since": c.execute("SELECT MIN(at) FROM attacks").fetchone()[0] or 0}
+                t = c.execute("SELECT COUNT(*) n, COUNT(DISTINCT ip) ips, COALESCE(SUM(blocked=1 OR " + WAF_SQL + "),0) b FROM attacks WHERE at>=? AND " + mine, [cut] + own_args).fetchone()
+                out["kept"] = {"days": int(cfg["ATTACK_DAYS"]), "since": c.execute("SELECT MIN(at) FROM attacks WHERE " + mine, own_args).fetchone()[0] or 0}
                 out["total"] = {"attacks": t["n"], "ips": t["ips"], "blocked": t["b"]}
                 for k, col in (("countries", "cn"), ("kinds", "what"), ("sites", "site"), ("networks", "net")):
                     out[k] = [[r[0] or "", r[1]] for r in c.execute(
-                        "SELECT %s, COUNT(*) FROM attacks WHERE at>=? GROUP BY 1 ORDER BY 2 DESC LIMIT %d"
-                        % (col, 250 if k == "countries" else 12), (cut,))]
+                        "SELECT %s, COUNT(*) FROM attacks WHERE at>=? AND %s GROUP BY 1 ORDER BY 2 DESC LIMIT %d"
+                        % (col, mine, 250 if k == "countries" else 12), [cut] + own_args)]
                 if len(spots) > 1:
                     n = [0] * len(spots)
-                    for r in c.execute("SELECT node, site, COUNT(*) k FROM attacks WHERE at>=? GROUP BY 1, 2", (cut,)):
+                    for r in c.execute("SELECT node, site, COUNT(*) k FROM attacks WHERE at>=? AND " + mine + " GROUP BY 1, 2", [cut] + own_args):
                         n[spot(r)] += r["k"]
                     out["landed"] = sorted(([p["name"] if p else "", k] for p, k in zip(spots, n) if k or p), key=lambda x: -x[1])
                 step = max(1, hours * 3600 // 96)
-                bars = dict(c.execute("SELECT (at-?)/?, COUNT(*) FROM attacks WHERE at>=? GROUP BY 1", (cut, step, cut)).fetchall())
+                bars = dict(c.execute("SELECT (at-?)/?, COUNT(*) FROM attacks WHERE at>=? AND " + mine + " GROUP BY 1", [cut, step, cut] + own_args).fetchall())
                 out["bars"] = [bars.get(i, 0) for i in range(96)]
                 # An empty map and a VM that could not look are not the same (2.3).
                 out["blind"] = []
-                for n in c.execute("SELECT name FROM nodes WHERE revoked=0 ORDER BY name").fetchall():
+                for n in sorted(self._nodes(c, scope), key=lambda x: x["name"]):
                     r = hive.latest(c, n["name"])
                     cs = (json.loads(r["body"]).get("crowdsec") or {}) if r else {}
                     st = "silent" if not r or now - r["received_at"] > int(cfg["STALE_MINUTES"]) * 60 else \
@@ -1309,11 +1410,16 @@ def make_handler(hive):
                         out["blind"].append([n["name"], st])
             return out
 
-        def _log_where(self, now, q):
-            """hours, q (every word must be in it somewhere) and site, as SQL with
-            its values apart."""
+        def _log_where(self, now, q, c, scope=None):
+            """hours (or from and to, in seconds), q (every word must be in it somewhere),
+            site and what the account may see, as SQL with its values apart."""
             hours = max(1, _n((q.get("hours") or [24])[0], 0, 8784, int, 24))
-            sql, args = "at>=?", [int(now) - hours * 3600]
+            sql, args = "at>=?", [_n((q.get("from") or [None])[0], 0, 1 << 40, int, int(now) - hours * 3600)]
+            to = _n((q.get("to") or [None])[0], 0, 1 << 40, int, 0)
+            if to:
+                sql, args = sql + " AND at<?", args + [to]
+            mine, own = self._mine(c, self._narrow(c, scope, q))
+            sql, args = sql + " AND " + mine, args + own
             site = _s((q.get("site") or [""])[0], 120).lower()
             if site:
                 sql, args = sql + " AND site=?", args + [site]
@@ -1323,11 +1429,16 @@ def make_handler(hive):
                 args += [w] * 5
             return sql, args
 
-        def attack_log(self, now, q):
+        def _narrow(self, c, scope, q):
+            """The scope, or the part of it that belongs to the client asked for."""
+            who = (q.get("client") or [""])[0]
+            return frozenset(n["name"] for n in self._nodes(c, scope) if n["client"] == who) if who else scope
+
+        def attack_log(self, now, q, scope=None):
             """The attacks one by one, newest first, 100 at a time; before=AT.SEQ
             goes on from the last one shown."""
-            sql, args = self._log_where(now, q)
             with hive.store.conn() as c:
+                sql, args = self._log_where(now, q, c, scope)
                 total = c.execute("SELECT COUNT(*) FROM attacks WHERE " + sql, args).fetchone()[0]
                 m = re.fullmatch(r"(\d{1,12})\.(\d{1,12})", (q.get("before") or [""])[0])
                 if m:
@@ -1336,29 +1447,118 @@ def make_handler(hive):
             return {"now": int(now), "total": total, "next": "%d.%d" % (rows[99]["at"], rows[99]["seq"]) if len(rows) > 100 else "",
                     "rows": [[r["at"], r["ip"], r["cn"], r["net"], r["site"], r["what"], r["hits"], outcome(r)] for r in rows[:100]]}
 
-        def attack_csv(self, now, q, user):
-            sql, args = self._log_where(now, q)
-            def cell(v):
-                # Attackers write part of this, and a spreadsheet runs a cell
-                # that starts like a formula.
-                v = str(v if v is not None else "")
-                v = "'" + v if v[:1] in "=+-@\t\r" else v
-                return '"' + v.replace('"', '""') + '"'
-            with hive.store.conn() as c:
-                out = ["time_utc,address,country,network,site,scenario,events,stopped,how"]
-                for r in c.execute("SELECT * FROM attacks WHERE " + sql + " ORDER BY at DESC, seq DESC LIMIT 200000", args):
-                    out.append(",".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"]))] + [cell(r[k]) for k in ("ip", "cn", "net", "site", "what")]
-                                        + [str(r["hits"] or 0), ("no,", "yes,address banned", "yes,request refused")[outcome(r)]]))
-            hive.store.audit(user, "attacks-csv", "%d rows" % (len(out) - 1), self._ip())
-            return self._send(200, "\r\n".join(out) + "\r\n", "text/csv; charset=utf-8",
-                              {"Content-Disposition": 'attachment; filename="hive-attacks-%s.csv"' % time.strftime("%Y-%m-%d", time.gmtime(now))})
+        @staticmethod
+        def _cell(v):
+            # Attackers write part of this, and a spreadsheet runs a cell
+            # that starts like a formula.
+            v = str(v if v is not None else "")
+            v = "'" + v if v[:1] in "=+-@\t\r" else v
+            return '"' + v.replace('"', '""') + '"'
 
-        def blocks(self, now):
+        def _csv(self, name, now, lines):
+            """Sent as it is read: a year of attacks need not fit in memory, and is
+            not cut off without a word (until 2.11 it was, at 200,000)."""
+            self.close_connection = True
+            self.send_response(200)
+            for k, v in SEC_HEADERS.items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="%s-%s.csv"' % (name, time.strftime("%Y-%m-%d", time.gmtime(now))))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            n, buf = -1, []
+            for x in lines:
+                n += 1
+                buf.append(x)
+                if len(buf) >= 500:
+                    if self.command != "HEAD":
+                        self.wfile.write(("\r\n".join(buf) + "\r\n").encode())
+                    buf = []
+            if buf and self.command != "HEAD":
+                self.wfile.write(("\r\n".join(buf) + "\r\n").encode())
+            return n
+
+        def audit_csv(self, now, user):
+            """Sign-ins, refusals and changes: administrators."""
+            if self._role(user) != "admin":
+                return self._send(403, {"error": "administrators only"})
+            def lines():
+                yield "time_utc,who,what,detail,from"
+                with hive.store.conn() as c:
+                    for r in c.execute("SELECT * FROM audit ORDER BY at DESC, rowid DESC"):
+                        yield ",".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"]))] + [self._cell(r[k]) for k in ("actor", "action", "detail", "ip")])
+            hive.store.audit(user, "audit-csv", "%d rows" % self._csv("hive-sign-ins-and-changes", now, lines()), self._ip())
+
+        def attack_csv(self, now, q, user, scope=None):
+            cell = self._cell
+            def lines():
+                yield "time_utc,address,country,network,site,scenario,events,stopped,how"
+                with hive.store.conn() as c:
+                    sql, args = self._log_where(now, q, c, scope)
+                    for r in c.execute("SELECT * FROM attacks WHERE " + sql + " ORDER BY at DESC, seq DESC", args):
+                        yield ",".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"]))] + [cell(r[k]) for k in ("ip", "cn", "net", "site", "what")]
+                                       + [str(r["hits"] or 0), ("no,", "yes,address banned", "yes,request refused")[outcome(r)]])
+            hive.store.audit(user, "attacks-csv", "%d rows" % self._csv("hive-attacks", now, lines()), self._ip())
+
+        # ── The report for a client (2.11) ───────────────────────────────
+        def monthly(self, now, q, scope=None):
+            """What a report on a period says: from, to (seconds), client, site, q.
+            Counted here; written out and printed by the page."""
+            to = _n((q.get("to") or [None])[0], 1, 1 << 40, int, int(now))
+            frm = _n((q.get("from") or [None])[0], 0, 1 << 40, int, to - 30 * 86400)
+            if not 0 < to - frm <= 370 * 86400:
+                return self._send(400, {"error": "a period of one day to a year"})
+            ndays = max(1, -(-(to - frm) // 86400))
+            with hive.store.conn() as c:
+                part = self._narrow(c, scope, q)
+                doms, site = self._domains(c), _s((q.get("site") or [""])[0], 120).lower()
+                nodes = [n for n in self._nodes(c, part) if not site or doms[n["name"]] == site]
+                sql, args = self._log_where(now, q, c, scope)
+                one = lambda what, tail="", a=args: c.execute("SELECT " + what + " FROM attacks WHERE " + sql + tail, a)   # noqa: E731
+                head = "COUNT(*) n, COUNT(DISTINCT ip) ips, COALESCE(SUM(blocked=1 OR " + WAF_SQL + "),0) stopped, COUNT(DISTINCT NULLIF(cn,'')) lands"
+                t = dict(one(head).fetchone())
+                mine, own = self._mine(c, part)
+                since = c.execute("SELECT MIN(at) FROM attacks WHERE " + mine, own).fetchone()[0] or 0
+                # The period before counts only if the Hive was there for all of it.
+                before = None
+                if since and since <= 2 * frm - to:
+                    before = one("COUNT(*)", a=[2 * frm - to, frm] + args[2:]).fetchone()[0] if "to" in q else None
+                bars = dict(c.execute("SELECT MIN((at-?)/86400, ?), COUNT(*) FROM attacks WHERE " + sql + " GROUP BY 1", [frm, ndays - 1] + args).fetchall())
+                top = {k: [[r[0] or "", r[1]] for r in one(col + ", COUNT(*)", " GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT %d" % m)]
+                       for k, col, m in (("countries", "cn", 250), ("kinds", "what", 60), ("networks", "net", 8))}
+                ips = [[r[0], r[1], r[2] or "", r[3]] for r in one("ip, cn, net, COUNT(*)", " GROUP BY ip ORDER BY 4 DESC, 1 LIMIT 15")]
+                per = dict(one("site, COUNT(*)", " GROUP BY 1").fetchall())
+                sites = []
+                d0, d1 = frm // 86400, (to - 1) // 86400
+                for n in nodes:
+                    r = hive.latest(c, n["name"])
+                    rows = c.execute("SELECT * FROM days WHERE node=? AND day>=? AND day<=? ORDER BY day", (n["name"], d0, d1)).fetchall()
+                    x = {"node": n["name"], "client": n["client"], "domain": doms[n["name"]], "attacks": per.get(doms[n["name"]], 0) if doms[n["name"]] else 0,
+                         "days": [[d["day"], d["worst"], d["n"]] for d in rows], "malware": max([d["malware"] for d in rows] or [0])}
+                    if rows:
+                        x["first"], x["last"] = [rows[0]["crit"], rows[0]["high"]], [rows[-1]["crit"], rows[-1]["high"]]
+                    if r:
+                        rep = json.loads(r["body"])
+                        sm = summarise(rep, r["received_at"], now, int(cfg["STALE_MINUTES"]))
+                        x.update(state=sm["state"], release=_s(rep.get("wasp_release"), 20),
+                                 scores={k: v["score"] for k, v in evaluate(hive.compliance, rep, now).items()})
+                    else:
+                        x["state"] = "never"
+                    sites.append(x)
+            return self._send(200, {
+                "now": int(now), "from": frm, "to": to, "client": (q.get("client") or [""])[0][:120], "site": site, "q": _s((q.get("q") or [""])[0], 120),
+                "total": t, "before": before, "since": since, "bars": [bars.get(i, 0) for i in range(ndays)], "countries": top["countries"], "kinds": top["kinds"],
+                "networks": top["networks"], "addresses": ips, "sites": sites, "day0": d0, "day1": d1,
+                "frameworks": [[f["id"], f["name"]] for f in hive.compliance["frameworks"]]})
+
+        def blocks(self, now, scope=None):
             """Every address blocked now. VMs that share a CrowdSec list the
             same blocks: one row, with how many of them."""
             by, nodes = {}, []
             with hive.store.conn() as c:
                 for r in c.execute("SELECT b.* FROM blocks b JOIN nodes n ON n.name=b.node WHERE n.revoked=0 ORDER BY b.node"):
+                    if scope is not None and r["node"] not in scope:
+                        continue
                     nodes.append({"node": r["node"], "at": r["at"]})
                     for b in json.loads(r["body"]):
                         if b["until"] <= now:
@@ -1372,11 +1572,11 @@ def make_handler(hive):
             rows = sorted(by.values(), key=lambda b: -b["until"])
             return {"now": int(now), "nodes": nodes, "total": len(rows), "blocks": rows[:2000]}
 
-        def vulns(self, now):
+        def vulns(self, now, scope=None):
             """Every known flaw on every site, from each VM's last report."""
             rows, sites = [], []
             with hive.store.conn() as c:
-                for n in c.execute("SELECT * FROM nodes WHERE revoked=0 ORDER BY client, name").fetchall():
+                for n in self._nodes(c, scope):
                     r = hive.latest(c, n["name"])
                     if not r:
                         sites.append({"node": n["name"], "client": n["client"], "domain": "", "at": 0, "result": "never"})
@@ -1550,14 +1750,16 @@ def make_handler(hive):
                         self.wfile.write(b)
             return None
 
-        def matrix(self, fwid, now, client=None):
+        def matrix(self, fwid, now, client=None, scope=None):
             """One framework across the fleet, or one client: controls down, nodes across."""
             fw = next((f for f in hive.compliance["frameworks"] if f["id"] == fwid), None)
             if not fw:
                 return self._send(404, {"error": "no such framework"})
             cols = []
             with hive.store.conn() as c:
-                for n in c.execute("SELECT * FROM nodes WHERE revoked=0 AND (? IS NULL OR client=?) ORDER BY client, name", (client, client)).fetchall():
+                for n in self._nodes(c, scope):
+                    if client is not None and n["client"] != client:
+                        continue
                     r = hive.latest(c, n["name"])
                     col = {"node": n["name"], "client": n["client"]}
                     if r:
@@ -1577,7 +1779,11 @@ def make_handler(hive):
                 "checks": {k: v["title"] for k, v in hive.compliance["checks"].items()},
                 "nodes": cols})
 
-        def node(self, name, now, days=30):
+        def node(self, name, now, days=30, scope=None):
+            # The same answer as for a VM that does not exist: names tell something too.
+            if scope is not None and name not in scope:
+                return self._send(404, {"error": "no such node"})
+            full = scope is None
             with hive.store.conn() as c:
                 n = c.execute("SELECT * FROM nodes WHERE name=? AND revoked=0", (name,)).fetchone()
                 if not n:
@@ -1608,13 +1814,13 @@ def make_handler(hive):
                                "disk": (old.get("health") or {}).get("disk_used_pct", 0)})
             return self._send(200, {
                 "node": name, "client": n["client"], "received_at": r["received_at"],
-                "source_ip": r["source_ip"],
+                "source_ip": r["source_ip"] if full else None,
                 "summary": summarise(rep, r["received_at"], now, int(cfg["STALE_MINUTES"])),
                 "report": rep, "compliance": evaluate(hive.compliance, rep, now),
                 "history": series, "history_days": days,
-                "wazuh": json.loads(wz["body"]) if wz else None,
-                "wazuh_at": wz["at"] if wz else None,
-                "wazuh_status": hive.wazuh.status,
+                "wazuh": json.loads(wz["body"]) if wz and full else None,
+                "wazuh_at": wz["at"] if wz and full else None,
+                "wazuh_status": hive.wazuh.status if full else None,
                 "links": links, "linkcheck_status": hive.links.status})
 
         # ── POST ─────────────────────────────────────────────────────────
@@ -1721,6 +1927,7 @@ def make_handler(hive):
                 else:
                     intake_add(c, node, "reports", len(body) + 200, now)
                     c.execute("INSERT INTO reports VALUES (?,?,?,?,?)", (node, now, rep.get("sent_at"), ip, body))
+                    count_day(c, node, now, rep)
                 if inv is not None and not full:
                     c.execute("INSERT OR REPLACE INTO links_inventory VALUES (?,?,?)", (node, now, json.dumps(inv)))
             if full:
@@ -1806,10 +2013,11 @@ def make_handler(hive):
             if self._role(me) != "admin":
                 return self._send(403, {"error": "administrators only"})
             with hive.store.conn() as c:
-                rows = c.execute("SELECT u.name, u.disabled, u.created, a.role, a.needs, a.setup_until, a.last_login, "
+                rows = c.execute("SELECT u.name, u.disabled, u.created, a.role, a.clients, a.needs, a.setup_until, a.last_login, "
                                  "(SELECT COUNT(*) FROM sessions s WHERE s.user=u.name AND s.expires>?) AS open "
                                  "FROM users u LEFT JOIN accounts a ON a.name=u.name ORDER BY u.name COLLATE NOCASE",
                                  (int(now),)).fetchall()
+                named = [r[0] for r in c.execute("SELECT DISTINCT client FROM nodes WHERE revoked=0 AND client<>'' ORDER BY 1 COLLATE NOCASE")]
                 log = c.execute("SELECT at, actor, action, detail, ip FROM audit WHERE action NOT LIKE 'ingest%' "
                                 "ORDER BY at DESC, rowid DESC LIMIT 40").fetchall()
             out = []
@@ -1817,10 +2025,10 @@ def make_handler(hive):
                 needs = [n for n in (r["needs"] or "").split(",") if n]
                 state = "disabled" if r["disabled"] else "active" if not needs else \
                     "waiting" if (r["setup_until"] or 0) > now else "expired"
-                out.append({"name": r["name"], "role": r["role"] or "viewer", "state": state, "needs": needs,
+                out.append({"name": r["name"], "role": r["role"] or "viewer", "clients": client_list(r["clients"]), "state": state, "needs": needs,
                             "setup_until": r["setup_until"] or 0, "created": r["created"],
                             "last_login": r["last_login"] or 0, "sessions": r["open"]})
-            return self._send(200, {"me": me, "users": out, "log": [dict(r) for r in log]})
+            return self._send(200, {"me": me, "users": out, "clients": named, "log": [dict(r) for r in log]})
 
         def users_write(self, what):
             """add, reset, role, disable, enable, remove: administrators, with a ticket."""
@@ -1840,6 +2048,10 @@ def make_handler(hive):
             # What is wrong with the question is said before the code is spent.
             if not USER_RE.match(name):
                 return self._send(400, {"error": "a name may hold letters, digits, dot, dash and underscore, 32 at most"})
+            given = d.get("clients") or []
+            if not isinstance(given, list) or len(given) > 500 or not all(isinstance(x, str) and 0 < len(x) <= 120 for x in given):
+                return self._send(400, {"error": "bad request"})
+            given = json.dumps(sorted(set(given))) if role == "client" else ""
             if role not in ROLES or (what == "reset" and not needs):
                 return self._send(400, {"error": "bad request"})
             if name.lower() == me.lower() and what in ("role", "disable", "remove"):
@@ -1853,7 +2065,8 @@ def make_handler(hive):
                     if u:
                         return self._send(409, {"error": "%s exists already" % u["name"]})
                     add_user(c, name, role)
-                    needs, detail = ["password", "totp"], "%s as %s" % (name, role)
+                    c.execute("UPDATE accounts SET clients=? WHERE name=?", (given, name))
+                    needs, detail = ["password", "totp"], "%s as %s%s" % (name, role, ": " + ", ".join(client_list(given)) if given else "")
                 elif not u:
                     return self._send(404, {"error": "no such user"})
                 else:
@@ -1865,8 +2078,8 @@ def make_handler(hive):
                         detail = "%s: %s" % (name, " and ".join(needs))
                 elif what == "role":
                     c.execute("INSERT OR IGNORE INTO accounts (name) VALUES (?)", (name,))
-                    c.execute("UPDATE accounts SET role=? WHERE name=?", (role, name))
-                    detail = "%s to %s" % (name, role)
+                    c.execute("UPDATE accounts SET role=?, clients=? WHERE name=?", (role, given, name))
+                    detail = "%s to %s%s" % (name, role, ": " + (", ".join(client_list(given)) or "nothing") if role == "client" else "")
                 elif what == "enable":
                     c.execute("UPDATE users SET disabled=0 WHERE name=?", (name,))
                 else:

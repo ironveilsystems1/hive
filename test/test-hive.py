@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -457,6 +458,138 @@ class Http(unittest.TestCase):
             self.hive.cfg["PLACES"] = old
             with self.hive.store.lock, self.hive.store.conn() as c:
                 c.execute("DELETE FROM attacks")
+
+    def two_clients(self, now):
+        """Two clients on one CrowdSec: b1 sends an alert about a1's site too."""
+        doms = {"a1": "www.a.example", "a2": "shop.a.example", "b1": "b.example"}
+        with self.hive.store.lock, self.hive.store.conn() as c:
+            c.execute("DELETE FROM attacks")
+            for n, d in doms.items():
+                c.execute("INSERT INTO nodes (name, client, token_hash, created) VALUES (?,?,?,?)", (n, "Client " + n[0].upper(), "x", now))
+                rep = {"schema": 1, "sent_at": now, "domain": d, "health": {"check_rc": 0}, "host": {"at": 1, "findings": [
+                    {"where": "x", "severity": "HIGH", "cve": "CVE-2026-3000%d" % (n[0] == "b"), "component": "y", "fix": "2"}]}}
+                c.execute("INSERT INTO reports VALUES (?,?,?,?,?)", (n, now, now, "10.9.9.9", json.dumps(rep)))
+                hs.count_day(c, n, now, rep)
+            one = lambda i, site: {"at": now - 60 * i, "ip": "198.51.100.%d" % i, "cn": "NL", "net": "Net of " + site, "what": "x/http-probing", "site": site, "blocked": True}
+            hs.store_attacks(c, "b1", {"attacks": [one(1, "a.example"), one(2, "b.example"), one(3, "")], "blocks": []}, now)
+            hs.store_attacks(c, "a1", {"attacks": [one(4, "shop.a.example"), one(5, "elsewhere.example"), one(6, "")]}, now)
+            hs.add_user(c, "cas", "client")
+            c.execute("UPDATE users SET pw_hash=(SELECT pw_hash FROM users WHERE name='ops'), totp_secret=? WHERE name='cas'", (SECRET,))
+            sid = "s" * 40
+            c.execute("INSERT INTO sessions VALUES (?,?,?,?,?)", (hs.sha256_hex(sid), "cas", now, now + 3600, ""))
+        return {"Cookie": "hive_session=" + sid}
+
+    def forget_two_clients(self):
+        with self.hive.store.lock, self.hive.store.conn() as c:
+            c.execute("DELETE FROM attacks")
+            for t, k in (("nodes", "name"), ("reports", "node"), ("days", "node")):
+                c.execute("DELETE FROM %s WHERE %s IN ('a1','a2','b1')" % (t, k))
+            for t, k in (("users", "name"), ("accounts", "name"), ("sessions", "user")):
+                c.execute("DELETE FROM %s WHERE %s='cas'" % (t, k))
+
+    def grant(self, *clients):
+        with self.hive.store.lock, self.hive.store.conn() as c:
+            c.execute("UPDATE accounts SET clients=? WHERE name='cas'", (json.dumps(clients),))
+
+    def test_a_clients_account_sees_its_own_sites_only(self):
+        now = int(time.time())
+        ck = self.two_clients(now)
+        get = lambda p, h=ck: (lambda r: (r[0].status, r[1]))(self.req("GET", "/api/v1/" + p, headers=h))    # noqa: E731
+        try:
+            # Nothing until something is granted.
+            self.assertEqual(json.loads(get("fleet")[1])["nodes"], [])
+            self.assertEqual(json.loads(get("attacks?hours=1")[1])["total"]["attacks"], 0)
+            self.assertEqual(json.loads(get("vulns")[1])["sites"], [])
+            self.assertEqual(get("node/a1")[0], 404)
+            self.assertEqual(json.loads(get("monthly")[1])["sites"], [])
+            self.grant("Client A")
+            f = json.loads(get("fleet")[1])
+            self.assertEqual([n["node"] for n in f["nodes"]], ["a1", "a2"])
+            self.assertIsNone(f["wazuh"])
+            a = json.loads(get("attacks?hours=1")[1])
+            self.assertEqual(sorted(e[7] for e in a["events"]), ["", "a.example", "shop.a.example"], "its sites, whoever sent them; and what its own VM saw without a site")
+            self.assertEqual(a["total"]["attacks"], 3)
+            # Every page he may open, whole: not a word of the other client in it.
+            pages = ["fleet", "attacks?hours=1", "attacks/log?hours=1", "attacks.csv?hours=1", "blocks", "vulns", "compliance/cis8", "monthly", "node/a1",
+                     "attacks?hours=1&site=b.example", "attacks/log?hours=1&site=b.example", "attacks/log?hours=1&q=b.example", "monthly?client=Client%20B", "monthly?site=b.example",
+                     "attacks.csv?hours=1&client=Client%20B", "compliance/cis8?client=Client%20B"]
+            for p in pages:
+                st, b = get(p)
+                self.assertEqual(st, 200, p)
+                for word in (b"b1", b"Client B", b"Net of b.example", b"CVE-2026-30001", b"198.51.100.2\"", b"elsewhere", b"10.9.9.9"):
+                    if word.decode() not in urllib.parse.unquote(p):     # his own question, given back
+                        self.assertNotIn(word, b, "%s: %r" % (p, word))
+            self.assertEqual(json.loads(get("monthly?client=Client%20B")[1])["total"]["n"], 0)
+            # Another's VM, and one that does not exist: the same answer.
+            self.assertEqual(get("node/b1"), get("node/nope"))
+            for p in ("users", "wazuh", "library", "audit.csv", "packages", "made-later"):
+                self.assertIn(get(p)[0], (401, 403), p)
+            for p in ("users/ticket", "users/role", "library/ticket", "library/upload"):
+                self.assertEqual(self.req("POST", "/api/v1/" + p, {"name": "cas", "role": "admin", "clients": ["Client B"]}, ck)[0].status, 403, p)
+            # The other one's VM claims a1's domain: he keeps only what his own VMs sent about it.
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                c.execute("UPDATE reports SET body=? WHERE node='a2'", (json.dumps({"schema": 1, "domain": "b.example"}),))
+            b = json.loads(get("attacks?hours=1")[1])
+            self.assertNotIn("b.example", [e[7] for e in b["events"]], "claiming a domain does not show its attacks")
+            # Taken away: gone at the next request, without signing out.
+            self.grant()
+            self.assertEqual(json.loads(get("fleet")[1])["nodes"], [])
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                c.execute("UPDATE accounts SET clients='not json', role='made-up' WHERE name='cas'")
+            self.assertEqual(json.loads(get("fleet")[1])["nodes"], [], "a role nobody knows sees nothing")
+        finally:
+            self.forget_two_clients()
+
+    def test_an_administrator_grants_clients(self):
+        ck = self.cookie(self.login()[0])
+        st, j = self.change(ck, "add", {"name": "kim", "role": "client", "clients": ["Client Z"]})
+        self.assertEqual(st, 200)
+        kim = lambda: next(u for u in json.loads(self.req("GET", "/api/v1/users", headers=ck)[1])["users"] if u["name"] == "kim")     # noqa: E731
+        self.assertEqual((kim()["role"], kim()["clients"]), ("client", ["Client Z"]))
+        self.assertEqual(self.change(ck, "role", {"name": "kim", "role": "client", "clients": "Client Z"})[0], 400)
+        self.assertEqual(self.change(ck, "role", {"name": "kim", "role": "viewer", "clients": ["Client Z"]})[0], 200)
+        self.assertEqual((kim()["role"], kim()["clients"]), ("viewer", []))
+        self.assertEqual(self.change(ck, "remove", {"name": "kim"})[0], 200)
+
+    def test_monthly_report(self):
+        now = int(time.time())
+        self.two_clients(now)
+        ck = self.cookie(self.login()[0])
+        get = lambda p: json.loads(self.req("GET", "/api/v1/monthly?" + p, headers=ck)[1])     # noqa: E731
+        try:
+            d = get("from=%d&to=%d&client=Client%%20A" % (now - 86400, now + 60))
+            self.assertEqual((d["total"]["n"], d["total"]["stopped"], d["total"]["lands"]), (3, 3, 1))
+            self.assertEqual(sum(d["bars"]), 3)
+            self.assertEqual([x["node"] for x in d["sites"]], ["a1", "a2"])
+            self.assertEqual(d["sites"][0]["days"][-1], [now // 86400, 2, 1], "healthy, one report")
+            self.assertIsNone(d["before"], "the Hive was not there for the time before: nothing to compare with")
+            self.assertEqual(get("from=%d&to=%d&site=b.example" % (now - 86400, now + 60))["total"]["n"], 1)
+            self.assertEqual(get("from=%d&to=%d&q=elsewhere" % (now - 86400, now + 60))["total"]["n"], 1)
+            for bad in ("from=9&to=5", "from=0&to=%d" % now):
+                self.assertEqual(self.req("GET", "/api/v1/monthly?" + bad, headers=ck)[0].status, 400)
+            csv = self.req("GET", "/api/v1/attacks.csv?from=%d&to=%d&client=Client%%20A" % (now - 86400, now + 60), headers=ck)[1].decode()
+            self.assertEqual(len(csv.strip().split("\r\n")), 4, "the same three, and the heading")
+            log = self.req("GET", "/api/v1/audit.csv", headers=ck)
+            self.assertEqual((log[0].status, log[1][:12]), (200, b"time_utc,who"))
+        finally:
+            self.forget_two_clients()
+
+    def test_days_from_before_are_filled_once(self):
+        day = int(time.time()) // 86400
+        good, bad = {"schema": 1, "health": {"check_rc": 0}}, {"schema": 1, "health": {"check_rc": 2}}
+        with self.hive.store.lock, self.hive.store.conn() as c:
+            for d, r in ((3, good), (3, bad), (3, good), (2, good)):
+                c.execute("INSERT INTO reports VALUES (?,?,?,?,?)", ("old", (day - d) * 86400 + 99, 0, "", json.dumps(r)))
+            hs.count_day(c, "old", day * 86400 + 5, good)
+        try:
+            for _ in range(2):
+                self.hive.fill_days()
+                with self.hive.store.conn() as c:
+                    self.assertEqual([tuple(r) for r in c.execute("SELECT day, worst, n FROM days WHERE node='old' ORDER BY day")],
+                                     [(day - 3, 0, 3), (day - 2, 2, 1), (day, 2, 1)])
+        finally:
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                c.execute("DELETE FROM days WHERE node='old'"); c.execute("DELETE FROM reports WHERE node='old'")
 
     def test_attack_log(self):
         now = int(time.time())

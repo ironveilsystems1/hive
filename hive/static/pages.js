@@ -449,30 +449,43 @@ window.HIVE_PAGES = function (k) {
           }).catch(function (e) { code.value = ""; bad(e.message.charAt(0).toUpperCase() + e.message.slice(1) + "."); });
       }
       var name = h("input", { maxlength: "32", autocomplete: "off", spellcheck: "false", required: true, "aria-label": "User name" });
-      var role = h("select", { "aria-label": "Role" }, h("option", { value: "viewer", text: "Viewer: sees everything, changes nothing" }), h("option", { value: "admin", text: "Administrator: users and the library too" }));
-      var form = h("form", { class: "panel up", onsubmit: function (e) { e.preventDefault(); act("add", { name: name.value.trim(), role: role.value }); } },
-        h("h2", { text: "Add a user" }), h("label", { class: "code-l" }, "User name", name), h("label", { class: "code-l" }, "May do", role),
+      // Which clients an account of a client sees (2.11): nothing until one is ticked.
+      function chooser(given) {
+        var box = h("fieldset", { class: "picks" }, h("legend", { text: "Sees only the sites of" }), d.clients.length ? d.clients.map(function (c) { return h("label", null, h("input", { type: "checkbox", value: c, checked: given.indexOf(c) >= 0 }), " " + c); }) : h("p", { class: "note", text: "No VM has a client's name yet: hive-admin enroll NODE --client NAME." }));
+        return { el: box, get: function () { return Array.from(box.querySelectorAll("input:checked")).map(function (i) { return i.value; }); } };
+      }
+      var picks = chooser([]), editing = h("div");
+      function edit(u) {
+        var ch = chooser(u.clients || []);
+        k.clear(editing); editing.appendChild(h("form", { class: "panel up gap-b", onsubmit: function (e) { e.preventDefault(); act("role", { name: u.name, role: "client", clients: ch.get() }, u.name + " sees " + (ch.get().join(", ") || "nothing") + " from now on."); } },
+          h("h2", { text: "What " + u.name + " sees" }), ch.el, h("button", { class: "btn", type: "submit", text: "Save" }), " ", h("button", { class: "btn ghost", type: "button", text: "Cancel", onclick: function () { k.clear(editing); } })));
+        editing.scrollIntoView({ block: "center" });
+      }
+      var role = h("select", { "aria-label": "Role", onchange: function () { picks.el.hidden = role.value !== "client"; } }, h("option", { value: "client", text: "Client: sees only the sites you choose" }), h("option", { value: "viewer", text: "Viewer: sees everything, changes nothing" }), h("option", { value: "admin", text: "Administrator: users and the library too" }));
+      var form = h("form", { class: "panel up", onsubmit: function (e) { e.preventDefault(); act("add", { name: name.value.trim(), role: role.value, clients: role.value === "client" ? picks.get() : [] }); } },
+        h("h2", { text: "Add a user" }), h("label", { class: "code-l" }, "User name", name), h("label", { class: "code-l" }, "May do", role), picks.el,
         h("p", { class: "note", text: "You get a setup code to pass on. With it they choose their own password and set up their own authenticator, before they see anything here." }),
         h("button", { class: "btn", type: "submit", text: "Add" }));
       var STATE = { active: ["ok", "active"], waiting: ["warning", "waiting for setup"], expired: ["critical", "setup code expired"], disabled: ["never", "disabled"] };
       function menu(u) {
         var self = u.name === d.me, s = h("select", { "aria-label": "Change " + u.name });
         [["", "Change…"], ["totp", "Require a new authenticator"], ["password", "Require a new password"], ["both", "Require both, new"]]
-          .concat(self ? [] : [[u.role === "admin" ? "viewer" : "admin", u.role === "admin" ? "Make a viewer" : "Make an administrator"], u.state === "disabled" ? ["enable", "Enable"] : ["disable", "Disable"], ["remove", "Remove"]])
+          .concat(self ? [] : [["client", u.role === "client" ? "Choose what they see…" : "Make a client's account…"]].concat(u.role === "viewer" ? [] : [["viewer", "Make a viewer"]], u.role === "admin" ? [] : [["admin", "Make an administrator"]], [u.state === "disabled" ? ["enable", "Enable"] : ["disable", "Disable"], ["remove", "Remove"]]))
           .forEach(function (o) { s.appendChild(h("option", { value: o[0], text: o[1] })); });
         s.addEventListener("change", function () {
           var v = s.value; s.value = "";
           if (v === "totp" || v === "password" || v === "both") act("reset", { name: u.name, what: v });
+          else if (v === "client") edit(u);
           else if (v === "admin" || v === "viewer") act("role", { name: u.name, role: v }, u.name + " is now " + (v === "admin" ? "an administrator." : "a viewer."));
           else if (v) act(v, { name: u.name }, u.name + { enable: " can sign in again.", disable: " is disabled, and signed out everywhere.", remove: " is removed, and signed out everywhere." }[v]);
         });
         return s;
       }
       k.show([h("div", { class: "page-head" }, h("h1", { text: "Users" }), h("label", { class: "code-l inline" }, "Your authenticator code, for each change", code)), msg,
-        done && done.handover ? card(done.handover) : null,
+        done && done.handover ? card(done.handover) : null, editing,
         h("div", { class: "grid" },
           h("div", { class: "span-8" }, h("section", { class: "panel" }, table(["Name", "Role", "State", "Last sign-in", "Signed in", ""], d.users.map(function (u) {
-            return [h("div", null, h("b", { text: u.name }), u.name === d.me ? h("span", { class: "muted", text: "  you" }) : null), u.role === "admin" ? "administrator" : "viewer",
+            return [h("div", null, h("b", { text: u.name }), u.name === d.me ? h("span", { class: "muted", text: "  you" }) : null), u.role === "admin" ? "administrator" : u.role === "client" ? h("div", null, "client", h("div", { class: "note" + (u.clients.length ? "" : " meh"), text: u.clients.join(", ") || "sees nothing yet" })) : "viewer",
               h("div", null, k.pill(STATE[u.state][0], STATE[u.state][1]), u.needs.length && u.state !== "disabled" ? h("div", { class: "note", text: "still to set: " + u.needs.map(function (n) { return MISSING[n]; }).join(" and ") + (u.state === "waiting" ? ", before " + until(u.setup_until) : "") }) : null),
               h("span", { class: "muted", text: ago(u.last_login) }), h("span", { class: "muted", text: u.sessions ? (u.sessions === 1 ? "1 place" : u.sessions + " places") : "no" }), menu(u)];
           })))),
@@ -529,5 +542,6 @@ window.HIVE_PAGES = function (k) {
       h("label", null, nt ? "The six digits it shows now" : "Authenticator code", t), go, err)));
     p1.focus();
   }
-  return { users: function () { users(); }, setup: setup, attacks: attacks, vulns: vulns, wazuh: wazuh, library: function () { libraryPage(); } };
+  k.num = num; k.country = country; k.short = short;
+  return { report: window.HIVE_REPORT(k), users: function () { users(); }, setup: setup, attacks: attacks, vulns: vulns, wazuh: wazuh, library: function () { libraryPage(); } };
 };

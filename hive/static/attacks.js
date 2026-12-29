@@ -36,6 +36,18 @@
     });
   });
 
+  // The same land on white paper, for the report (2.11): darker, the more came from there.
+  function still(canvas, countries) {
+    var by = {}, max = 1, w = canvas.clientWidth || 440, q = 3, s = w / M.w, g = canvas.getContext("2d");
+    countries.forEach(function (c) { if (c[0]) { by[c[0]] = c[1]; max = Math.max(max, c[1]); } });
+    canvas.width = w * q; canvas.height = Math.round(M.h * s) * q; canvas.style.aspectRatio = canvas.width + " / " + canvas.height;
+    g.setTransform(q, 0, 0, q, 0, 0); g.fillStyle = "#fff"; g.fillRect(0, 0, w, M.h * s);
+    DOTS.forEach(function (d) {
+      var n = by[d[2]] || 0, k = n ? 0.2 + 0.8 * Math.log(1 + n) / Math.log(1 + max) : 0;
+      g.fillStyle = n ? "rgb(" + Math.round(236 - 84 * k) + "," + Math.round(204 - 118 * k) + "," + Math.round(150 - 138 * k) + ")" : "#dcdad4";
+      g.beginPath(); g.arc(d[0] * s, d[1] * s, M.step * s * (n ? 0.44 : 0.33), 0, TAU); g.fill();
+    });
+  }
   // events: [{t, x, y, cn, kind}] in order of time; from, to: the period in seconds.
   function HiveMap(canvas, opt) {
     var g = canvas.getContext("2d"), land = document.createElement("canvas"), lg = land.getContext("2d");
@@ -172,5 +184,5 @@
       }
     };
   }
-  window.HIVE_ATTACKS = { Map: HiveMap, KINDS: KINDS, kindOf: kindOf };
+  window.HIVE_ATTACKS = { Map: HiveMap, still: still, KINDS: KINDS, kindOf: kindOf };
 })();

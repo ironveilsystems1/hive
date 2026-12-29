@@ -3,6 +3,18 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.11 — A client's own view, and a report to send
+
+- **Client accounts.** A sign-in that sees only the sites of the clients you tick, and nothing until you tick one.
+  Checked on the server at every request; attacks go by the site they were aimed at.
+- **Report**: a month, or any dates, for a client, a site or a word: in plain sentences, with the map, the days, the
+  countries and each site's health. Your browser saves it as a PDF.
+- **Downloads without a silent end.** The attack CSV stopped at 200,000 rows and did not say so. It is sent as it is read
+  now, takes `from`, `to` and `client`, and has no limit. Sign-ins and changes can be downloaded too.
+- One small line a site a day keeps its worst state, for as long as `RETENTION_DAYS`. It is filled from
+  the reports already there, once.
+- New pictures: the report being made, the fleet with many clients, the map with several locations, who sees what.
+
 ## 2.10 — A hundred sites on one screen
 
 - **Fleet: clients first.** From 21 sites on, one line per client with its worst site and why, trouble on
