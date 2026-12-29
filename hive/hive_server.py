@@ -526,6 +526,19 @@ def clean_attacks(items, node, now):
     return out
 
 
+# What became of it (2.8). CrowdSec writes a ban into the alert; for a request that
+# its web firewall refused there is no ban to write, only the rule's name, and the
+# Hive called those "seen" although the visitor got a 403. These two families are
+# rules that refuse; their alerts say "WAF block".
+WAF_RE = re.compile(r"^(?:[\w-]+/)?(?:vpatch|generic)-")
+WAF_SQL = "(what LIKE '%/vpatch-%' OR what LIKE '%/generic-%' OR what LIKE 'vpatch-%' OR what LIKE 'generic-%')"
+
+
+def outcome(r):
+    """1 the address was banned, 2 the request was refused, 0 seen only."""
+    return 1 if r["blocked"] else 2 if WAF_RE.match(r["what"] or "") else 0
+
+
 DUR_RE = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
 
 
@@ -1163,10 +1176,10 @@ def make_handler(hive):
                 rows = c.execute("SELECT * FROM attacks WHERE at>=? AND seq>? ORDER BY at DESC LIMIT 3000", (cut, after)).fetchall()
                 out = {"now": int(now), "seq": seq, "hours": hours, "home": home(cfg),
                        "events": [[r["at"], r["ip"], r["cn"], round(r["lat"] or 0, 2), round(r["lon"] or 0, 2), r["net"], r["what"],
-                                   r["site"], r["hits"], r["blocked"]] for r in rows]}
+                                   r["site"], r["hits"], outcome(r)] for r in rows]}
                 if after:
                     return out
-                t = c.execute("SELECT COUNT(*) n, COUNT(DISTINCT ip) ips, COALESCE(SUM(blocked),0) b FROM attacks WHERE at>=?", (cut,)).fetchone()
+                t = c.execute("SELECT COUNT(*) n, COUNT(DISTINCT ip) ips, COALESCE(SUM(blocked=1 OR " + WAF_SQL + "),0) b FROM attacks WHERE at>=?", (cut,)).fetchone()
                 out["kept"] = {"days": int(cfg["ATTACK_DAYS"]), "since": c.execute("SELECT MIN(at) FROM attacks").fetchone()[0] or 0}
                 out["total"] = {"attacks": t["n"], "ips": t["ips"], "blocked": t["b"]}
                 for k, col in (("countries", "cn"), ("kinds", "what"), ("sites", "site"), ("networks", "net")):
@@ -1213,7 +1226,7 @@ def make_handler(hive):
                     sql, args = sql + " AND (at<? OR (at=? AND seq<?))", args + [int(m.group(1)), int(m.group(1)), int(m.group(2))]
                 rows = c.execute("SELECT * FROM attacks WHERE " + sql + " ORDER BY at DESC, seq DESC LIMIT 101", args).fetchall()
             return {"now": int(now), "total": total, "next": "%d.%d" % (rows[99]["at"], rows[99]["seq"]) if len(rows) > 100 else "",
-                    "rows": [[r["at"], r["ip"], r["cn"], r["net"], r["site"], r["what"], r["hits"], r["blocked"]] for r in rows[:100]]}
+                    "rows": [[r["at"], r["ip"], r["cn"], r["net"], r["site"], r["what"], r["hits"], outcome(r)] for r in rows[:100]]}
 
         def attack_csv(self, now, q, user):
             sql, args = self._log_where(now, q)
@@ -1224,10 +1237,10 @@ def make_handler(hive):
                 v = "'" + v if v[:1] in "=+-@\t\r" else v
                 return '"' + v.replace('"', '""') + '"'
             with hive.store.conn() as c:
-                out = ["time_utc,address,country,network,site,scenario,events,blocked"]
+                out = ["time_utc,address,country,network,site,scenario,events,stopped,how"]
                 for r in c.execute("SELECT * FROM attacks WHERE " + sql + " ORDER BY at DESC, seq DESC LIMIT 200000", args):
                     out.append(",".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["at"]))] + [cell(r[k]) for k in ("ip", "cn", "net", "site", "what")]
-                                        + [str(r["hits"] or 0), "yes" if r["blocked"] else "no"]))
+                                        + [str(r["hits"] or 0), ("no,", "yes,address banned", "yes,request refused")[outcome(r)]]))
             hive.store.audit(user, "attacks-csv", "%d rows" % (len(out) - 1), self._ip())
             return self._send(200, "\r\n".join(out) + "\r\n", "text/csv; charset=utf-8",
                               {"Content-Disposition": 'attachment; filename="hive-attacks-%s.csv"' % time.strftime("%Y-%m-%d", time.gmtime(now))})

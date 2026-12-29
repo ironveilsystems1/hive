@@ -3,6 +3,13 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.8 — Refused is not "seen"
+
+- **Fixed: the attack log called refused requests "seen".** CrowdSec's web firewall answers a request
+  for `/.env` or `/.git/config` with a 403 and bans nobody for it; the Hive only looked for a ban. The log
+  now says `refused`, `banned` or `seen`, for what it already holds too. No VM needs an update.
+- The CSV has `stopped` and `how` in place of `blocked`.
+
 ## 2.7 — A false alarm, and the reasons why
 
 - **Fixed: a link check that cried wolf.** A registrar's own record can keep an old expiry date for

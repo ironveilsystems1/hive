@@ -407,6 +407,23 @@ class Http(unittest.TestCase):
         k = json.loads(self.req("GET", "/api/v1/attacks?hours=8760", headers=ck)[1])["kept"]
         self.assertEqual((k["days"], k["since"]), (365, now - 200 * 86400))
 
+    def test_a_refused_request_is_not_seen_only(self):
+        """2.8: the web firewall's alert carries no ban, and the visitor got a 403."""
+        now = int(time.time())
+        rows = [("crowdsecurity/vpatch-env-access", False, 2), ("crowdsecurity/generic-ai-assistant-config-probe", False, 2),
+                ("crowdsecurity/http-probing", True, 1), ("crowdsecurity/vpatch-git-config", True, 1),
+                ("crowdsecurity/http-generic-bf", False, 0), ("crowdsecurity/http-probing", False, 0), ("", False, 0)]
+        with self.hive.store.conn() as c:
+            c.execute("DELETE FROM attacks")
+            hs.store_attacks(c, "n1", {"attacks": [{"at": now - 60 * i, "ip": "198.51.100.%d" % i, "what": w, "site": "a.example", "hits": 1, "blocked": b}
+                                                   for i, (w, b, _) in enumerate(rows, 1)]}, now)
+        ck = self.cookie(self.login()[0])
+        self.assertEqual([r[7] for r in json.loads(self.req("GET", "/api/v1/attacks/log?hours=24", headers=ck)[1])["rows"]], [x[2] for x in rows])
+        d = json.loads(self.req("GET", "/api/v1/attacks?hours=24", headers=ck)[1])
+        self.assertEqual((sorted(e[9] for e in d["events"]), d["total"]["blocked"]), ([0, 0, 0, 1, 1, 2, 2], 4))
+        csv = self.req("GET", "/api/v1/attacks.csv?hours=24", headers=ck)[1].decode()
+        self.assertEqual([csv.count(x) for x in (",yes,request refused", ",yes,address banned", ",no,")], [2, 2, 3])
+
     def test_one_vm_cannot_fill_the_disk(self):
         now = time.time()
         cfg = dict(hs.DEFAULTS, NODE_ATTACKS_PER_DAY="50", NODE_ATTACKS_KEPT="80")

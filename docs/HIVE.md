@@ -495,6 +495,17 @@ The map is a film of the period you choose, not a live picture; what arrives whi
 is drawn at once, brighter. Community blocklists are not shown: those addresses did not
 attack you.
 
+**The last column of the log** says what became of each one:
+
+| | |
+|---|---|
+| `refused` | the web firewall (AppSec) refused the request with a 403, at your proxy or on the VM. The site never got it. The address is not banned for it, so it can appear again (2.8; before, these were called `seen`) |
+| `banned` | the address was banned; nothing more from it gets in while the ban lasts |
+| `seen` | noted, and too little for a ban by itself |
+
+Foreign addresses are in the log although a site allows only some countries: WASP checks the
+country on the VM, and the proxy in front of it sees the request, and refuses or logs it, first.
+
 ## The library (2.0)
 
 <!-- diagram:library -->

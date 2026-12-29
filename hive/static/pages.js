@@ -42,7 +42,7 @@ window.HIVE_PAGES = function (k) {
         head.textContent = "Attack log: " + num(d.total);
         d.rows.forEach(function (a) {
           body.appendChild(h("tr", null, h("td", { class: "mono", text: new Date(a[0] * 1000).toLocaleString([], { year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) }), h("td", { class: "mono", text: a[1] }),
-            h("td", { text: country(a[2]) }), h("td", { text: a[3] }), h("td", { text: a[4] }), h("td", { text: short(a[5]) }), h("td", { class: "mono", text: num(a[6]) }), h("td", a[7] ? { class: "good", text: "blocked" } : { class: "muted", text: "seen" })));
+            h("td", { text: country(a[2]) }), h("td", { text: a[3] }), h("td", { text: a[4] }), h("td", { text: short(a[5]) }), h("td", { class: "mono", text: num(a[6]) }), h("td", a[7] === 2 ? { class: "good", text: "refused", title: "The web firewall refused this request. The site never got it." } : a[7] ? { class: "good", text: "banned", title: "The address was banned: nothing more from it gets in." } : { class: "muted", text: "seen", title: "Noted, too little for a ban by itself." })));
         });
         if (!body.firstChild) body.appendChild(h("tr", null, h("td", { class: "muted", colspan: "8", text: "Nothing in this time." })));
         next = d.next; more.hidden = !next; more.disabled = false;
