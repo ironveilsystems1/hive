@@ -476,6 +476,9 @@ def check_domain(net, domain, sample_url=""):
     return res
 
 
+LAPSE_MAX = 80 * 86400
+
+
 def verdict(res, linked_by=0, baseline=None):
     """One domain's result, for one site -> (level, reasons).
     level: "bad" (act on it), "look" (worth a person's look), "ok", "unknown"."""
@@ -494,7 +497,11 @@ def verdict(res, linked_by=0, baseline=None):
     if lapsed:
         bad.append("the owner did not renew it (registry status: %s): it is about to be sold or released"
                    % ", ".join(lapsed))
-    elif res.get("expires_at") and res["expires_at"] < now:
+    # A name that was not renewed is gone from the registry after 45 days of grace,
+    # 30 of redemption and 5 of deletion. One that is past its date for longer and
+    # still registered was renewed; only the registrar's own record was not (2.7:
+    # a large video site was called lapsed nine months after its date).
+    elif res.get("expires_at") and now - LAPSE_MAX <= res["expires_at"] < now:
         bad.append("it expired on %s and was not renewed: registrars sell lapsed domains, often before they are deleted"
                    % _day(res["expires_at"]))
     elif any(s in STATUS_EXPIRING for s in status):

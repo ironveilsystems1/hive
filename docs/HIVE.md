@@ -11,14 +11,29 @@ sees, and a library of themes and plugins the VMs can fetch.
 It is Option B in WASP's `docs/FLEET.md` (a central aggregator VM), built the
 way that page insists: **it observes and cannot control.**
 
-![The fleet view](hive-fleet.png)
+<!-- diagram:hive -->
+<img src="diagrams/hive.svg" alt="Many sites on one page. Each site sends its own report, over a connection it opens. New attacks follow every two minutes, and are kept for a year. The Hive compares each site with what it should be. Your team sees every site on one page. A site that goes quiet is shown as stale, not as healthy. It holds no key to any site: break in, and you still cannot change one." width="100%">
+
+<details><summary>The same in words</summary>
+
+1. Each site sends its own report, over a connection it opens.
+2. New attacks follow every two minutes, and are kept for a year.
+3. The Hive compares each site with what it should be.
+4. Your team sees every site on one page.
+5. A site that goes quiet is shown as stale, not as healthy.
+6. It holds no key to any site: break in, and you still cannot change one.
+
+</details>
+<!-- /diagram -->
+
+![The fleet view, with made-up sites](hive-fleet.png)
 
 ---
 
 ## How it is secured
 
 **Push, not pull.** Each WASP VM sends a report every 15 minutes
-(`wasp-hive-report.sh send`, from cron). The Hive never connects to a VM and
+(`wasp-hive-report.sh send`, from cron) and new attacks every two (`live`). The Hive never connects to a VM and
 holds no credential that could. Its database holds status, not keys. If the
 Hive is broken into, the attacker can show wrong numbers; they cannot reach,
 read or change anything on the fleet. A dashboard that held SSH keys or API
@@ -27,8 +42,9 @@ one is worth very little to an attacker, by design.
 
 **One token per VM, one power.** `hive-admin enroll` creates a random token
 for a single VM. It is shown once and stored on the Hive as a SHA-256 hash,
-compared in constant time. The only thing it can do is replace that VM's own
-report. The Hive takes the node name from the token, not from the report body,
+compared in constant time. It can do two things: add that VM's own
+reports and attacks, up to [a limit](#what-one-vm-may-store-25), and fetch the library packages that VM may have.
+The Hive takes the node name from the token, not from the report body,
 so a VM cannot write another VM's row. A VM also cannot claim evidence that
 only the Hive holds (see *Wazuh*). On the VM the token sits in a 0600 file and
 is passed to curl in a header file, never on a command line, where `ps` would
@@ -144,7 +160,7 @@ That first user is an administrator. The others are easier on the page: [Users](
 doas hive-admin enroll wp-acme-www --client "Acme Dental"
 ```
 
-It prints one line. Run that line on the VM (or open menu → Security → 24 and
+It prints one line. Run that line on the VM (or open menu → All tools → Security → 24 and
 paste it):
 
 ```sh
@@ -167,7 +183,7 @@ path and has nothing to allow.** Three things decide whether it arrives:
    - With `RESTRICT_EGRESS=1`, tcp/443 is already allowed, so a Hive on 443
      needs nothing.
    - A Hive on any other port needs exactly one rule, to that address and
-     port: `wasp-egress.sh hive set <address>` adds it (menu → Security →
+     port: `wasp-egress.sh hive set <address>` adds it (menu → All tools → Security →
      25). It refuses Proxmox management and mail ports, which are blocked
      above the egress list on purpose.
 2. **The network between them.** The firewall between the WASP VMs' VLANs and
@@ -184,7 +200,7 @@ agree. A changed DNS answer cannot redirect the report.
 `wasp-egress.sh hive refresh` re-resolves deliberately. The reporter also
 never uses a proxy (`--noproxy '*'`).
 
-**Proving it.** `wasp-egress.sh hive test` (menu → Security → 26) does three
+**Proving it.** `wasp-egress.sh hive test` (menu → All tools → Security → 26) does three
 things:
 
 - it asks the Hive for `/api/v1/ping`;
@@ -255,8 +271,11 @@ added by hand (it is in section 6 of `install-hive.sh`) and `apk add
 logrotate`. Restart with
 `doas rc-service wasp-hive restart`.
 
-**Backing up the Hive.** Copy `/etc/wasp-hive/` and
-`/var/lib/wasp-hive/hive.db`. If you lose the key, every VM must be
+**Backing up the Hive.** Put its VM in a Proxmox backup job: the installer asks which. Or copy
+`/etc/wasp-hive/` and all of `/var/lib/wasp-hive/` (the database, and the library's files). It was
+tried on a live Hive on 2026-12-29: 13 seconds to Proxmox Backup Server, 9 seconds back as a second
+VM with its network unplugged, the same counts in every table and the same key. A new Hive has no
+backup until the job has run once: run it by hand on the first day. If you lose the key, every VM must be
 re-enrolled. If you lose the database, every VM must be re-enrolled and every
 user re-added. Neither loss exposes anything on the fleet.
 
@@ -275,6 +294,19 @@ To bring in what CrowdSec still has from before a VM joined, on that VM:
 `doas wasp-hive-report.sh history`. Run twice, it counts nothing twice.
 
 ## What one VM may store (2.5)
+
+<!-- diagram:breach -->
+<img src="diagrams/breach.svg" alt="What a break-in reaches. A site broken into: it can lie about itself. The Hive broken into: it can read each site&#x27;s weak spots. A site broken into: it cannot fill the disk. The Hive broken into: it cannot get into a site. A site broken into: it cannot write for another site. The Hive broken into: it cannot slip a site a changed plugin. A site broken into: wazuh, and silence, give it away. The Hive broken into: the sites go on, and warn you themselves." width="100%">
+
+<details><summary>The same in words</summary>
+
+1. A site broken into: it can lie about itself. The Hive broken into: it can read each site's weak spots.
+2. A site broken into: it cannot fill the disk. The Hive broken into: it cannot get into a site.
+3. A site broken into: it cannot write for another site. The Hive broken into: it cannot slip a site a changed plugin.
+4. A site broken into: wazuh, and silence, give it away. The Hive broken into: the sites go on, and warn you themselves.
+
+</details>
+<!-- /diagram -->
 
 A site that was broken into has its VM's token, and could send reports without end until this
 disk is full and nobody's reports arrive. So a VM has limits, in `/etc/wasp-hive/hive.conf`:
@@ -319,6 +351,9 @@ report costs a few file reads and three `podman exec` calls.
 | `integrity` | `wasp-verify-integrity.sh` (installed tooling vs the signed manifest) and the weekly core/plugin checksum verification |
 | `crowdsec` | LAPI reachable, bouncer state, active bans, alerts in 24h, top five scenarios; `appsec`: on or off, listening, failure action, memory, watchdog restarts and requests blocked in 24h |
 | `backups` | newest local dump, last off-VM upload, whether off-VM is configured, last error |
+| `attacks`, `blocks` | what CrowdSec saw and blocked on this VM's own site; also sent every two minutes by `live` |
+| `host` | the daily scan of Alpine, Podman and the running images: every flaw with a fix, and why it is "not affected" where that holds |
+| `seo` | whether search engines may index the site, and pages without a description |
 | `egress.temporary` | what `wasp-egress` has open temporarily, and when it closes |
 | `controls` | MFA, admin IP restriction, login slug, egress proxy, VM egress restriction, profile, release signature, alert mail, heartbeat, vulnerability sources |
 | `links` | 10.34: how many other sites the content links to, how many the VM's own check flagged, and whether Cloudflare's family filter was usable; once a day also `domains`, the list itself (see *Where links lead*) |
@@ -344,6 +379,25 @@ lapse, and whoever buys it serves gambling or pornography at the old address.
 Nothing on the site changed. The VM can ask Cloudflare's family filter about
 each domain over plain DNS, but it may not open web pages: its egress is
 limited by design. The Hive can, so it does the rest.
+
+<!-- diagram:links -->
+<img src="diagrams/links.svg" alt="A link that changed hands. A school&#x27;s page links to the church down the road. The church lets the name lapse, and somebody buys it for the links. The link still says St Mary&#x27;s Church. It opens a casino. Nothing on the school&#x27;s site changed, so a scan of it finds nothing. So WASP asks where each link leads now, every day. You hear which page and why. The link goes, the words stay." width="100%">
+
+<details><summary>The same in words</summary>
+
+1. A school's page links to the church down the road.
+2. The church lets the name lapse, and somebody buys it for the links.
+3. The link still says St Mary's Church. It opens a casino.
+4. Nothing on the school's site changed, so a scan of it finds nothing.
+5. So WASP asks where each link leads now, every day.
+6. You hear which page and why. The link goes, the words stay.
+
+</details>
+<!-- /diagram -->
+
+It matters most to schools, councils, clinics, charities, and anybody with years of old links:
+[Who it helps](https://github.com/ironveilsystems1/WASP/blob/main/docs/WHO-IT-HELPS.md) has what was
+found where.
 
 **Off by default on an existing Hive.** A new Hive's `hive.conf` has
 `LINKCHECK=1`. On a Hive installed before 10.34, add it and restart:
@@ -432,8 +486,9 @@ VM, then `python3 hive/linkcheck.py links.json` (or `--domain <name>`).
 
 Each VM sends what its CrowdSec saw: every alert with its place, network, scenario and site,
 and the addresses blocked now. `wasp-hive-report.sh live` sends the last minutes every two
-minutes. If your VMs report to one central CrowdSec, each of them sees every site's alerts;
-the Hive keeps each alert once.
+minutes. If your VMs share one central CrowdSec, each sends only what concerns its own site (WASP
+10.81; one VM of yours can send them all: `wasp-hive-report.sh central on`). An alert that arrives
+twice is kept once.
 
 Put your server's place in `hive.conf` for the lines on the map: `HOME=41.88,-87.63,Chicago`.
 The map is a film of the period you choose, not a live picture; what arrives while you watch
@@ -441,6 +496,21 @@ is drawn at once, brighter. Community blocklists are not shown: those addresses 
 attack you.
 
 ## The library (2.0)
+
+<!-- diagram:library -->
+<img src="diagrams/library.svg" alt="A paid plugin&#x27;s way to a site. You download it from the vendor, and sign it on your own computer. The Hive takes it only with a new code from your authenticator. The site asks for it. The Hive cannot push anything to a site. The site checks your signature itself. Changed on the way, or on the Hive: refused. Then the malware rules, and only then is it installed." width="100%">
+
+<details><summary>The same in words</summary>
+
+1. You download it from the vendor, and sign it on your own computer.
+2. The Hive takes it only with a new code from your authenticator.
+3. The site asks for it. The Hive cannot push anything to a site.
+4. The site checks your signature itself.
+5. Changed on the way, or on the Hive: refused.
+6. Then the malware rules, and only then is it installed.
+
+</details>
+<!-- /diagram -->
 
 For themes and plugins WordPress.org does not have. Upload the installable zip on the
 Library page (not the vendor's whole download), for all sites or only some, then on a VM:
@@ -663,6 +733,7 @@ covered by the signed manifest like the rest of `hive/`.
 | `hive/linkcheck.py` | where a domain leads now: family filter, registry, the page (10.34); also a workstation command |
 | `hive/library.py` | what is accepted into the library, and the signature check |
 | `hive/static/` | the dashboard: one HTML page, its scripts and one stylesheet, no third-party code |
+| `tools/diagrams.py`, `tools/draw.py` | the moving pictures in these pages; `test/check-diagrams.py` fails if one is out of date |
 | `tools/make-map.mjs` | writes `hive/static/map.js` from Natural Earth (public domain); a developer runs it |
 | `hive/install-hive.sh`, `hive/hive.initd` | Alpine installer and OpenRC service |
 | `install.sh`, `lib/` | the Proxmox installer: builds the Hive VM (lib/ began as WASP's) |
@@ -674,16 +745,16 @@ covered by the signed manifest like the rest of `hive/`.
 | `test/test-installer.sh` | install.sh, host side: the ruleset, what is staged, the first-boot launcher's arguments, unsigned releases, the notes |
 
 On the Hive: `/opt/wasp-hive/`, `/etc/wasp-hive/{hive.conf,hive.key,hive.crt}`,
-`/var/lib/wasp-hive/hive.db`, `/usr/local/bin/hive-admin`.
+`/var/lib/wasp-hive/` (`hive.db`, and `library/` with the packages), `/usr/local/bin/hive-admin`.
 
 ### Not yet tested live
 
-- **The library with a VM that is not a test.** Uploading, signing, checking and installing
-  run in `test/test-library.sh` against this server and WASP's own script.
-- **The link check against the real services.** Cloudflare's DNS-over-HTTPS
-  and the registries' RDAP answers were stood in with their documented JSON
-  shapes; the page fetching ran against a real local web server. A Hive with
-  internet access, checking a real fleet's links, is still to be seen.
+- **The library on a client's site.** On 2026-12-28 a signed plugin went from a new Hive to a new
+  WASP VM and was installed; it was refused with no key and with another key. A real paid plugin
+  on a production site is still to come.
+The link check has met the real thing. On a live Hive (2026-12-29), of 55 linked domains,
+one was no longer registered, one had been registered again after the link was
+made, and a third was a false alarm, corrected in 2.7.
 
 Everything else ran for real: the server, the dashboard in a headless browser,
-and the reporter against the server over pinned TLS.
+the reporter against the server over pinned TLS, and a restore of the whole Hive from its backup.

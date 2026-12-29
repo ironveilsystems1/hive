@@ -255,6 +255,14 @@ class Domains(unittest.TestCase):
         self.assertEqual(lvl, "bad", why)
         self.assertTrue(any("expired on" in w for w in why), why)
 
+    def test_a_registrars_old_date_is_not_a_lapse(self):
+        """Past its date for nine months and still registered: it was renewed."""
+        for days, want in ((79, "bad"), (290, "ok")):
+            net = FakeNet(self.port, rdap={"stmarys.example": {"registered": NOW - 20 * 365 * DAY, "expires": NOW + 75 * DAY,
+                                                               "related": True, "registrar_expires": NOW - days * DAY}})
+            r, (lvl, why) = self.check(net, "stmarys.example", "/church")
+            self.assertEqual(lvl, want, (days, why))
+
     def test_recently_expired_is_a_look(self):
         net = FakeNet(self.port, rdap={"stmarys.example": {"registered": NOW - 20 * 365 * DAY,
                                                          "status": ["auto renew period"]}})

@@ -974,7 +974,8 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/attacks.js": ("attacks.js", "application/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8"),
           "/favicon.svg": ("favicon.svg", "image/svg+xml"),
-          "/seal.svg": ("seal.svg", "image/svg+xml")}
+          "/seal.svg": ("seal.svg", "image/svg+xml"),
+          "/comb.svg": ("comb.svg", "image/svg+xml")}
 
 
 def make_handler(hive):

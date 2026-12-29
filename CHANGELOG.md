@@ -3,6 +3,22 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.7 — A false alarm, and the reasons why
+
+- **Fixed: a link check that cried wolf.** A registrar's own record can keep an old expiry date for
+  years after the domain was renewed, and the Hive believed it: it told a site to remove its link to
+  a well-known video platform. A name that is past its date for longer than the 80 days a lapse can
+  take, and is still registered, was renewed.
+- **The Hive moves a little.** The seal at the sign-in, a critical site's tile, the pages' background.
+  Never the only sign of anything, and still for a viewer who asks for less motion.
+- **The documentation was read against the code, and has moving pictures**: how reports flow, what a
+  break-in at a site or at the Hive can reach, a paid plugin's way to a site, and a link that changed
+  hands, with who that check helps. Corrected: what a VM's token is good for, what to copy when
+  backing up the Hive, and the menu paths.
+- **Proven**: a live Hive backed up to Proxmox Backup Server in 13 seconds and restored as a second
+  VM in 9, with every count and the key the same.
+- **Why it was built** is in the README, with the published numbers and where they come from.
+
 ## 2.6 — How to sign a theme or plugin
 
 - **Fixed: the Hive refused signatures made the ordinary way.** minisign writes tabs into its own

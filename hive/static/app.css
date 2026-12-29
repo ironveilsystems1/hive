@@ -8,7 +8,7 @@
   --text: #eceae4;
   --muted: #a09d93;
   --accent: #dd9c3f; /* the seal's bronze, light enough to read on charcoal */
-  --brand: #ba7517;  /* the seal's bronze itself, for surfaces */;
+  --brand: #ba7517;  /* the seal's bronze itself, for surfaces */
   --ok: #73bf69;
   --warn: #ff9830;
   --crit: #f2495c;
@@ -294,3 +294,27 @@ details summary { cursor: pointer; }
 .steps pre { margin: .45rem 0; }
 .sign p { margin: .5rem 0; }
 #how-sign:focus { outline: none; }
+
+/* ── 2.7: motion. Small, and never the only sign of anything: colour and words
+   say the same. The page is drawn again at every refresh, so nothing here plays
+   on arrival except at the sign-in, which is drawn once. ────────────────── */
+html { background: var(--bg); } body { background: transparent; }
+body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: url("/comb.svg") 0 0 / 52px 90px; -webkit-mask-image: linear-gradient(200deg, #000, transparent 46%); mask-image: linear-gradient(200deg, #000, transparent 46%); }
+@media (prefers-reduced-motion: no-preference) {
+  .btn, .tile, #nav a, .chip, .drop { transition: background-color .16s, border-color .16s, color .16s, transform .16s, box-shadow .16s; }
+  .tile:hover { transform: translateY(-2px); box-shadow: 0 8px 22px #0007; }
+  .btn:active { transform: translateY(1px); }
+  .tile.critical { animation: alarm 2.8s ease-in-out infinite; }
+  .kpi.critical .v { animation: glow 2.8s ease-in-out infinite; }
+  .chip.ok::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--ok); vertical-align: 1px; animation: glow 2s ease-in-out infinite; }
+  .top::after { content: ""; position: absolute; top: 0; left: 0; width: 160px; height: 2px; background: linear-gradient(90deg, transparent, #ffd79a, transparent); animation: sweep 9s linear infinite; }
+  .login .seal { animation: rise .7s cubic-bezier(.2, .8, .2, 1) both; }
+  .login-panel { animation: rise .7s .12s cubic-bezier(.2, .8, .2, 1) both; }
+  .drop.over { transform: scale(1.01); }
+  .prog i { transition: width .2s linear; }
+}
+@keyframes alarm { 50% { box-shadow: 0 0 0 1px color-mix(in srgb, var(--crit) 55%, transparent), 0 0 20px color-mix(in srgb, var(--crit) 22%, transparent); } }
+@keyframes glow { 50% { opacity: .75; } }
+@keyframes sweep { from { transform: translateX(-160px); } 40%, to { transform: translateX(100vw); } }
+@keyframes rise { from { opacity: 0; transform: translateY(14px); } }

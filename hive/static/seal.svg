@@ -1,21 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="165 35 350 350" width="350" height="350" role="img" aria-label="IronVeil Systems — WASP"><circle cx="340" cy="210" r="168" fill="none" stroke="#E9E6DF" stroke-width="3.5"/>
   <circle cx="340" cy="210" r="156" fill="none" stroke="#E9E6DF" stroke-width="7"/>
-  <circle cx="340" cy="47" r="3" fill="#E9E6DF"/>
-  <circle cx="402" cy="63" r="3" fill="#E9E6DF"/>
-  <circle cx="455" cy="95" r="3" fill="#E9E6DF"/>
-  <circle cx="488" cy="148" r="3" fill="#E9E6DF"/>
-  <circle cx="503" cy="210" r="3" fill="#E9E6DF"/>
-  <circle cx="488" cy="272" r="3" fill="#E9E6DF"/>
-  <circle cx="455" cy="325" r="3" fill="#E9E6DF"/>
-  <circle cx="402" cy="357" r="3" fill="#E9E6DF"/>
-  <circle cx="340" cy="373" r="3" fill="#E9E6DF"/>
-  <circle cx="278" cy="357" r="3" fill="#E9E6DF"/>
-  <circle cx="225" cy="325" r="3" fill="#E9E6DF"/>
-  <circle cx="192" cy="272" r="3" fill="#E9E6DF"/>
-  <circle cx="177" cy="210" r="3" fill="#E9E6DF"/>
-  <circle cx="192" cy="148" r="3" fill="#E9E6DF"/>
-  <circle cx="225" cy="95" r="3" fill="#E9E6DF"/>
-  <circle cx="278" cy="63" r="3" fill="#E9E6DF"/>
   <g stroke="#E9E6DF" stroke-width="5" stroke-linecap="round">
     <line x1="340" y1="67" x2="340" y2="97"/>
     <line x1="340" y1="67" x2="340" y2="81" transform="rotate(15 340 210)"/>
@@ -55,4 +39,23 @@
   <text x="340" y="335" text-anchor="middle" fill="#1C1C1A"
         font-family="'Chakra Petch','Space Grotesk','Helvetica Neue',Arial,sans-serif"
         font-size="21" font-weight="700" letter-spacing="6">WASP</text>
+  <style>.d{transform-origin:340px 210px;animation:d 120s linear infinite}@keyframes d{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){.d{animation:none}}</style>
+  <g class="d">
+  <circle cx="340" cy="47" r="3" fill="#E9E6DF"/>
+  <circle cx="402" cy="63" r="3" fill="#E9E6DF"/>
+  <circle cx="455" cy="95" r="3" fill="#E9E6DF"/>
+  <circle cx="488" cy="148" r="3" fill="#E9E6DF"/>
+  <circle cx="503" cy="210" r="3" fill="#E9E6DF"/>
+  <circle cx="488" cy="272" r="3" fill="#E9E6DF"/>
+  <circle cx="455" cy="325" r="3" fill="#E9E6DF"/>
+  <circle cx="402" cy="357" r="3" fill="#E9E6DF"/>
+  <circle cx="340" cy="373" r="3" fill="#E9E6DF"/>
+  <circle cx="278" cy="357" r="3" fill="#E9E6DF"/>
+  <circle cx="225" cy="325" r="3" fill="#E9E6DF"/>
+  <circle cx="192" cy="272" r="3" fill="#E9E6DF"/>
+  <circle cx="177" cy="210" r="3" fill="#E9E6DF"/>
+  <circle cx="192" cy="148" r="3" fill="#E9E6DF"/>
+  <circle cx="225" cy="95" r="3" fill="#E9E6DF"/>
+  <circle cx="278" cy="63" r="3" fill="#E9E6DF"/>
+  </g>
 </svg>
