@@ -3,6 +3,18 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.5 — One VM cannot fill the Hive
+
+- **Fixed: a VM that was broken into could fill the Hive's disk.** One request had a limit; how
+  many requests did not. With its own valid token, one VM could store gigabytes of invented
+  attacks and reports an hour, until no VM's reports were taken. Each VM now has a daily limit and
+  a total; past it only its own new data is refused, nothing already kept is pushed out, and the
+  audit log names the VM. [Limits](docs/HIVE.md#what-one-vm-may-store-25)
+- **Wrong tokens no longer fill the audit log**: one line a minute for each address. Those lines
+  are now removed after `RETENTION_DAYS`.
+- New tests: six VMs sending overlapping attacks at the same moment, each kept once; and a copy of
+  the database taken while they write opens as a whole Hive.
+
 ## 2.4 — Flaws nobody can use
 
 - **The Flaws page tells the flaws that matter from the ones nobody can use on that VM.** A

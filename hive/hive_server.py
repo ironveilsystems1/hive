@@ -77,6 +77,11 @@ DEFAULTS = {
     # 2.0: the attack map. Where your servers are: latitude, longitude, a name.
     "HOME": "",
     "ATTACK_DAYS": "365",
+    # 2.5: what one VM may make the Hive store. A site that was broken into has
+    # its token, and could otherwise fill this disk and stop every report.
+    "NODE_REPORT_MB_PER_DAY": "10",      # a normal VM: under 2
+    "NODE_ATTACKS_PER_DAY": "20000",     # new ones; one already kept does not count
+    "NODE_ATTACKS_KEPT": "250000",
     # 2.0: the library of themes and plugins. 0 turns it off.
     "LIBRARY": "1",
     "LIBRARY_PUBKEY": "",           # minisign public key, to show whether a signature is good
@@ -136,6 +141,10 @@ CREATE TABLE IF NOT EXISTS attacks (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, at INTEGER NOT NULL, node TEXT NOT NULL,
   ip TEXT, cn TEXT, lat REAL, lon REAL, net TEXT, what TEXT, site TEXT, hits INTEGER, blocked INTEGER);
 CREATE INDEX IF NOT EXISTS attacks_at ON attacks(at);
+CREATE INDEX IF NOT EXISTS attacks_node ON attacks(node);
+CREATE TABLE IF NOT EXISTS intake (
+  node TEXT NOT NULL, day INTEGER NOT NULL, what TEXT NOT NULL, n INTEGER NOT NULL,
+  full INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (node, day, what));
 CREATE TABLE IF NOT EXISTS blocks (
   node TEXT PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS library (
@@ -533,10 +542,42 @@ def clean_blocks(items, now):
     return out
 
 
-def store_attacks(c, node, rep, now):
+def intake_used(c, node, what, now):
+    r = c.execute("SELECT n FROM intake WHERE node=? AND day=? AND what=?", (node, int(now) // 86400, what)).fetchone()
+    return r[0] if r else 0
+
+
+def intake_add(c, node, what, n, now):
+    c.execute("INSERT INTO intake (node,day,what,n) VALUES (?,?,?,?) "
+              "ON CONFLICT(node,day,what) DO UPDATE SET n=n+excluded.n", (node, int(now) // 86400, what, n))
+
+
+def intake_full(c, node, what, now):
+    """A limit was met: written to the audit log once a day, not once a request."""
+    intake_add(c, node, what, 0, now)
+    if c.execute("UPDATE intake SET full=1 WHERE node=? AND day=? AND what=? AND full=0",
+                 (node, int(now) // 86400, what)).rowcount:
+        c.execute("INSERT INTO audit VALUES (?,?,?,?,?)", (int(now), node, "intake-limit",
+                  "this VM sent more %s than one VM may; the rest is not kept. Look at the VM." % what, ""))
+
+
+def store_attacks(c, node, rep, now, cfg=DEFAULTS):
     if isinstance(rep.get("attacks"), list):
-        c.executemany("INSERT OR IGNORE INTO attacks (id,at,node,ip,cn,lat,lon,net,what,site,hits,blocked) "
-                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", clean_attacks(rep["attacks"], node, now))
+        # What is already kept stays: a VM that floods loses its new rows, and
+        # cannot push out its own history or another VM's.
+        room = min(int(cfg["NODE_ATTACKS_PER_DAY"]) - intake_used(c, node, "attacks", now),
+                   int(cfg["NODE_ATTACKS_KEPT"]) - c.execute("SELECT COUNT(*) FROM attacks WHERE node=?", (node,)).fetchone()[0])
+        new = 0
+        for row in clean_attacks(rep["attacks"], node, now):
+            if new >= room:
+                if c.execute("SELECT 1 FROM attacks WHERE id=?", (row[0],)).fetchone():
+                    continue
+                intake_full(c, node, "attacks", now)
+                break
+            new += c.execute("INSERT OR IGNORE INTO attacks (id,at,node,ip,cn,lat,lon,net,what,site,hits,blocked) "
+                             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", row).rowcount
+        if new:
+            intake_add(c, node, "attacks", new, now)
     if isinstance(rep.get("blocks"), list):
         c.execute("INSERT OR REPLACE INTO blocks VALUES (?,?,?)",
                   (node, int(now), json.dumps(clean_blocks(rep["blocks"], now))))
@@ -870,6 +911,7 @@ class Hive:
         self.links = LinkWorker(cfg, self.store)
         self.fails = {}   # ip -> [count, first_at]
         self.fails_lock = threading.Lock()
+        self.refused_minute, self.refused = 0, set()
         self.tickets = {}           # (user, until, None: one change; or the SHA-256 that may be uploaded)
         self.uploading = threading.Lock()
         self.libdir = os.path.join(cfg["DATA_DIR"], "library")
@@ -884,6 +926,16 @@ class Hive:
                 self.fails.pop(ip, None)
                 return False
             return n >= 5
+
+    def first_in_minute(self, ip):
+        m = int(time.time() // 60)
+        with self.fails_lock:
+            if self.refused_minute != m:
+                self.refused_minute, self.refused = m, set()
+            new = ip not in self.refused and len(self.refused) < 20
+            if new:
+                self.refused.add(ip)
+            return new
 
     def failed(self, ip):
         with self.fails_lock:
@@ -901,6 +953,8 @@ class Hive:
             c.execute("DELETE FROM sessions WHERE expires < ?", (int(time.time()),))
             c.execute("DELETE FROM attacks WHERE at < ?", (int(time.time()) - int(self.cfg["ATTACK_DAYS"]) * 86400,))
             c.execute("DELETE FROM library_log WHERE at < ?", (cut,))
+            c.execute("DELETE FROM intake WHERE day < ?", (int(time.time()) // 86400 - 7,))
+            c.execute("DELETE FROM audit WHERE action='ingest-refused' AND at < ?", (cut,))
 
 
 SEC_HEADERS = {
@@ -1351,7 +1405,9 @@ def make_handler(hive):
                 return self._send(404, {"error": "not found"})
             with fh:
                 with hive.store.lock, hive.store.conn() as c:
-                    c.execute("INSERT INTO library_log VALUES (?,?,?)", (int(time.time()), node, r["sha"]))
+                    c.execute("INSERT INTO library_log SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM library_log "
+                              "WHERE node=? AND sha=? AND at>?)",
+                              (int(time.time()), node, r["sha"], node, r["sha"], int(time.time()) - 3600))
                 self.send_response(200)
                 for k, v in SEC_HEADERS.items():
                     self.send_header(k, v)
@@ -1472,7 +1528,10 @@ def make_handler(hive):
             # Compared as hashes, constant-time. An unknown node and a wrong
             # token give the same answer.
             if not n or not hmac.compare_digest(n["token_hash"], sha256_hex(auth[7:].strip())):
-                hive.store.audit(node, "ingest-refused", "bad token", ip)
+                # Once a minute for an address: this is written before anybody
+                # has proved who they are.
+                if hive.first_in_minute(ip):
+                    hive.store.audit(node, "ingest-refused", "bad token", ip)
                 self._send(401, {"error": "unauthorised"})
                 return None
             return node
@@ -1491,7 +1550,7 @@ def make_handler(hive):
             if not isinstance(rep, dict):
                 return self._send(400, {"error": "not a JSON object, or too large"})
             with hive.store.lock, hive.store.conn() as c:
-                store_attacks(c, node, rep, time.time())
+                store_attacks(c, node, rep, time.time(), cfg)
             return self._send(200, {"ok": True})
 
         def ingest(self):
@@ -1520,13 +1579,20 @@ def make_handler(hive):
             now = int(time.time())
             with hive.store.lock, hive.store.conn() as c:
                 # Kept once, in tables of their own, not in every stored report.
-                store_attacks(c, node, rep, now)
+                store_attacks(c, node, rep, now, cfg)
                 rep.pop("attacks", None)
                 rep.pop("blocks", None)
-                c.execute("INSERT INTO reports VALUES (?,?,?,?,?)",
-                          (node, now, rep.get("sent_at"), ip, json.dumps(rep)))
-                if inv is not None:
+                body = json.dumps(rep)
+                full = intake_used(c, node, "reports", now) + len(body) > int(cfg["NODE_REPORT_MB_PER_DAY"]) * 1048576
+                if full:
+                    intake_full(c, node, "reports", now)
+                else:
+                    intake_add(c, node, "reports", len(body) + 200, now)
+                    c.execute("INSERT INTO reports VALUES (?,?,?,?,?)", (node, now, rep.get("sent_at"), ip, body))
+                if inv is not None and not full:
                     c.execute("INSERT OR REPLACE INTO links_inventory VALUES (?,?,?)", (node, now, json.dumps(inv)))
+            if full:
+                return self._send(429, {"error": "this VM has sent more reports today than one VM may"})
             # The answer carries what the Hive has found about this VM's links,
             # so the VM's own report and alert can name them. An older VM
             # ignores it.

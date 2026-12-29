@@ -274,6 +274,20 @@ count as personal data: keep them no longer than you use them.
 To bring in what CrowdSec still has from before a VM joined, on that VM:
 `doas wasp-hive-report.sh history`. Run twice, it counts nothing twice.
 
+## What one VM may store (2.5)
+
+A site that was broken into has its VM's token, and could send reports without end until this
+disk is full and nobody's reports arrive. So a VM has limits, in `/etc/wasp-hive/hive.conf`:
+
+| Setting | Standard | Normal use |
+|---|---|---|
+| `NODE_REPORT_MB_PER_DAY` | 10 | under 2 |
+| `NODE_ATTACKS_PER_DAY` | 20000 new ones | hundreds |
+| `NODE_ATTACKS_KEPT` | 250000 | |
+
+Past a limit, only that VM's new data is refused. What is stored stays, and no other VM is
+affected. The audit log gets `intake-limit` with the VM's name, once a day: **look at that VM**.
+
 ## Flaws marked "not affected" (2.4)
 
 A scanner lists what is in an image, not what runs. WASP 10.82 marks a flaw "not affected" when the

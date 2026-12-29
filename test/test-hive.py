@@ -407,6 +407,82 @@ class Http(unittest.TestCase):
         k = json.loads(self.req("GET", "/api/v1/attacks?hours=8760", headers=ck)[1])["kept"]
         self.assertEqual((k["days"], k["since"]), (365, now - 200 * 86400))
 
+    def test_one_vm_cannot_fill_the_disk(self):
+        now = time.time()
+        cfg = dict(hs.DEFAULTS, NODE_ATTACKS_PER_DAY="50", NODE_ATTACKS_KEPT="80")
+        mk = lambda a, b: {"attacks": [{"at": int(now) - i, "ip": "192.0.2.%d" % i, "what": "flood"} for i in range(a, b)]}
+        with self.hive.store.lock, self.hive.store.conn() as c:
+            c.execute("DELETE FROM attacks"); c.execute("DELETE FROM intake"); c.execute("DELETE FROM audit WHERE action='intake-limit'")
+            n = lambda node: c.execute("SELECT COUNT(*) FROM attacks WHERE node=?", (node,)).fetchone()[0]
+            lim = lambda: c.execute("SELECT COUNT(*) FROM audit WHERE action='intake-limit'").fetchone()[0]
+            hs.store_attacks(c, "n1", mk(0, 40), now, cfg)
+            hs.store_attacks(c, "n1", mk(0, 40), now, cfg)
+            self.assertEqual((n("n1"), lim()), (40, 0), "sent twice: kept once, counted once")
+            for _ in range(3):
+                hs.store_attacks(c, "n1", mk(40, 100), now, cfg)
+            self.assertEqual((n("n1"), lim()), (50, 1), "stops at the day's limit, and says so once")
+            hs.store_attacks(c, "n1", mk(0, 50), now, cfg)
+            self.assertEqual(lim(), 1)
+            hs.store_attacks(c, "n2", mk(100, 120), now, cfg)
+            self.assertEqual(n("n2"), 20, "another VM is not held up")
+            hs.store_attacks(c, "n1", mk(120, 200), now + 86400, cfg)
+            self.assertEqual(n("n1"), 80, "the next day goes on, up to what one VM may keep")
+            c.execute("DELETE FROM attacks"); c.execute("DELETE FROM intake")
+        was = {k: self.hive.cfg[k] for k in ("NODE_REPORT_MB_PER_DAY", "MAX_REPORT_BYTES")}
+        try:
+            self.hive.cfg.update(NODE_REPORT_MB_PER_DAY="1", MAX_REPORT_BYTES="524288")
+            big = {"schema": 1, "sent_at": int(now), "pad": "x" * 300000}
+            got = [self.ingest(big) for _ in range(5)]
+            got = [g if isinstance(g, int) else getattr(g[0], "status", g[0]) for g in got]
+            self.assertEqual(got, [200, 200, 200, 429, 429])
+        finally:
+            self.hive.cfg.update(was)
+            with self.hive.store.conn() as c:
+                c.execute("DELETE FROM intake"); c.execute("DELETE FROM reports WHERE length(body)>200000")
+
+    def test_wrong_tokens_do_not_fill_the_log(self):
+        with self.hive.store.conn() as c:
+            c.execute("DELETE FROM audit WHERE action='ingest-refused'")
+        self.hive.refused_minute = 0
+        for _ in range(30):
+            self.req("POST", "/api/v1/live", b"{}", {"X-Hive-Node": "n1", "Authorization": "Bearer wrong"})
+        with self.hive.store.conn() as c:
+            self.assertLessEqual(c.execute("SELECT COUNT(*) FROM audit WHERE action='ingest-refused'").fetchone()[0], 2)
+
+    def test_several_vms_send_the_same_attacks_at_once(self):
+        """One CrowdSec behind several VMs: each sends what it sees, partly the
+        same, all at the same moment, while a copy of the database is made.
+        The copy opens as a Hive with whole data."""
+        import sqlite3, tempfile, threading
+        now, errs = int(time.time()), []
+        one = lambda i: {"at": now - i, "ip": "198.51.100.%d" % (i % 250), "what": "scan", "site": "s%d.example" % (i % 3)}
+        with self.hive.store.conn() as c:
+            c.execute("DELETE FROM attacks"); c.execute("DELETE FROM intake")
+
+        def vm(k):
+            try:
+                for lo in range(k * 100, k * 100 + 500, 50):
+                    with self.hive.store.lock, self.hive.store.conn() as c:
+                        hs.store_attacks(c, "vm%d" % k, {"attacks": [one(i) for i in range(lo, lo + 100)]}, now)
+            except Exception as e:  # noqa: BLE001
+                errs.append(e)
+        ts = [threading.Thread(target=vm, args=(k,)) for k in range(6)]
+        d = tempfile.mkdtemp()
+        [t.start() for t in ts]
+        src, dst = sqlite3.connect(self.hive.store.path, timeout=10), sqlite3.connect(os.path.join(d, "hive.db"))
+        src.backup(dst); src.close(); dst.close()
+        [t.join() for t in ts]
+        self.assertEqual(errs, [])
+        with self.hive.store.conn() as c:
+            n, ids, seen = c.execute("SELECT COUNT(*), COUNT(DISTINCT id), SUM(1) FROM attacks").fetchone()
+            self.assertEqual((n, ids), (1050, 1050), "every attack once, whoever sent it first")
+            self.assertEqual(c.execute("SELECT SUM(n) FROM intake WHERE what='attacks'").fetchone()[0], 1050)
+            c.execute("DELETE FROM attacks"); c.execute("DELETE FROM intake")
+        back = hs.Hive(dict(self.hive.cfg, DATA_DIR=d))
+        with back.store.conn() as c:
+            self.assertEqual(c.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertTrue(c.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+
     def test_setup_is_throttled(self):
         self.hive.fails.clear()
         for _ in range(5):
