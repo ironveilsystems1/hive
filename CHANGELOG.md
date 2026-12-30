@@ -3,6 +3,15 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.20 — When Warpgate does not open
+
+- **Connect, on each site's page, says what to do when Warpgate does not open**: VPN first, by its name and never by its address, and the line
+  that teaches a computer the name, for Linux, Mac and Windows, ready to copy. Type Warpgate's inside IP address once under Settings for it.
+- **Settings, Warpgate: setting it up, step by step.** Where the name has to lead, why not through the website proxy, where the first password is, and that the one-time code
+  has to be made **required**: adding one is not enough.
+- The installer ends with the commands that show the first passwords in the Proxmox host's shell, where copy and paste work.
+- The manual has a table *When something does not open*. It said to open Warpgate by the VM's address; by that it accepts the password and drops the sign-in.
+
 ## 2.19 — The two boxes, signed
 
 - The files for the visitor counter and the gateway moved from `boxes/` to `lib/boxes/`. In 2.18 the signed list of files did not hold them, so

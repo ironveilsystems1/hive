@@ -235,11 +235,22 @@ window.HIVE_VISITORS = function (k) {
       h("li", null, "You are in when the line begins with the VM's name. Type ", h("code", { text: "doas wasp-menu.sh" }), " for the menu, and ", h("code", { text: "exit" }), " to leave."),
       h("li", null, "“Permission denied (publickey)” means the VM does not know your key yet. No answer at all means you are not on the network it accepts: connect the VPN first.")));
   }
+  // Warpgate does not open (2.20): what people really run into, in the order to try it.
+  function shut(g) {
+    var bare = /^[\d.]+$|:/.test(g.name), line = (g.ip || "ADDRESS") + " " + g.name;
+    return h("details", { class: "firstssh" }, h("summary", { text: "It does not open, or signs me out again?" }), h("ol", null,
+      h("li", null, "Connect the VPN first. Warpgate answers inside only."),
+      bare ? null : h("li", null, "Open it by its name, ", h("b", { text: g.name }), ", never by its IP address. By the address it takes your password and shows the sign-in page again."),
+      bare ? null : h("li", null, "The browser says it cannot find the site? Then this computer does not know the name. Add it by hand, once" + (g.ip ? "." : ". Ask an administrator for ADDRESS.") + " On Linux and Mac, in a terminal:", copy('echo "' + line + '" | sudo tee -a /etc/hosts'),
+        "On Windows, in PowerShell started as administrator:", copy('Add-Content "$env:windir\\System32\\drivers\\etc\\hosts" "' + line + '"'), "Then close the browser completely and open it again."),
+      h("li", null, "A warning about the certificate is expected the first time if Warpgate uses its own. Only go on when the name in the address line is right."),
+      h("li", null, "Wrong password or no code? Your account in Warpgate is not the one of the Hive. An administrator of Warpgate can set a new password.")));
+  }
   function connectPanel(d, again) {
     var x = d.connect, admin = k.me().role === "admin", box = h("div", { class: "connect" });
     function show() {
       k.clear(box);
-      if (x.gate) box.appendChild(h("div", { class: "gate" }, h("a", { class: "btn", href: x.gate.url, target: "_blank", rel: "noopener noreferrer", text: "Open Warpgate" }), h("p", null, "Sign in there with your own name and code, then choose ", h("b", { text: x.target }), ". The session is recorded. Or from a terminal:"), copy(x.gate.line)));
+      if (x.gate) box.appendChild(h("div", { class: "gate" }, h("a", { class: "btn", href: x.gate.url, target: "_blank", rel: "noopener noreferrer", text: "Open Warpgate" }), h("p", null, "Sign in there with your own name and code, then choose ", h("b", { text: x.target }), ". The session is recorded. Or from a terminal:"), copy(x.gate.line), shut(x.gate)));
       if (x.line) { box.appendChild(h("p", { text: x.gate ? "Straight to it, if Warpgate is down:" : "In a terminal:" })); box.appendChild(copy(x.line)); }
       else box.appendChild(h("p", { class: "muted", text: "Nobody has said yet which user this VM lets in." + (admin ? " It is the name that was chosen when the VM was installed." : " An administrator can.") }));
       if (x.line) box.appendChild(first(x));
@@ -295,7 +306,7 @@ window.HIVE_VISITORS = function (k) {
       var ownF = h("div", { hidden: U.kind === "cloud" }, h("label", { class: "code-l" }, "Its address", url), h("label", { class: "code-l" }, "User", usr), h("label", { class: "code-l" }, "Pin of its certificate", pin)), secL = h("span", { text: U.kind === "cloud" ? "API key" : "Password" });
       [own, cl].forEach(function (r) { r.addEventListener("change", function () { ownF.hidden = cl.checked; secL.textContent = cl.checked ? "API key" : "Password"; }); });
       var gon = h("input", { type: "checkbox", checked: G.on }), json = h("textarea", { rows: "5", spellcheck: "false", autocomplete: "off", maxlength: "12000", placeholder: G.stored ? "a key is stored; paste a new file to replace it" : '{ "type": "service_account", …' }), gforg = h("input", { type: "checkbox" });
-      var wu = box(W.url), wp = h("input", { type: "number", min: "1", max: "65535", value: W.ssh_port }); wu.placeholder = "https://warpgate.example.com:8888";
+      var wu = box(W.url), wp = h("input", { type: "number", min: "1", max: "65535", value: W.ssh_port }); wu.placeholder = "https://gate.example.com"; var wi = box(W.ip); wi.placeholder = "10.0.0.5";
       function card(title, on, form, body) { return h("form", { class: "panel up svc", onsubmit: function (e) { e.preventDefault(); form(); } }, h("div", { class: "page-head" }, h("h2", { text: title }), k.pill(on ? "ok" : "never", on ? "on" : "off")), body, h("button", { class: "btn", type: "submit", text: "Save" })); }
       k.show([k.tabs("accounts"), h("div", { class: "page-head" }, h("h1", { text: "Visitors and Connect" }), h("label", { class: "code-l inline" }, "Your authenticator code, for each change", code)), msg,
         h("p", { class: "note", text: "The Hive only reads. Passwords and keys stay on this server and are never shown again. Give it accounts that can do nothing but look." }),
@@ -304,14 +315,21 @@ window.HIVE_VISITORS = function (k) {
             h("p", { text: "How many people came, which pages they saw, where they came from." }), state(U), U.on && U.box ? boxState(U.box) : null,
             h("label", { class: "tick" }, uon, " Switched on"), h("fieldset", { class: "picks" }, h("legend", { text: "Where it runs" }), h("label", { class: "tick" }, own, " On a server of ours"), h("label", { class: "tick" }, cl, " Umami Cloud")),
             ownF, h("label", { class: "code-l" }, secL, sec), U.stored ? h("label", { class: "tick" }, forg, " Remove this account") : null,
-            h("p", { class: "note" }, "Made by this installer? On that VM, ", h("code", { text: "doas stats-admin login hive" }), " shows what to type here. Any other Umami: make a team, move the websites into it, and add a user with the role View only. A website is matched by its domain. Each site needs Umami switched on: ", h("code", { text: "wasp-site.sh analytics" }), ".")]),
+            h("p", { class: "note" }, "Made by this installer? On that VM, ", h("code", { text: "doas stats-admin login hive" }), " shows what to type here. Its public name says “404 Not Found” to people, on purpose; its own pages open by its inside address. Any other Umami: make a team, move the websites into it, and add a user with the role View only. A website is matched by its domain. Each site needs Umami switched on: ", h("code", { text: "wasp-site.sh analytics" }), ".")]),
           card("Google Search Console", G.on, function () { save("google", "Google Search Console", { on: gon.checked, secret: json.value.trim(), forget: gforg.checked }); }, [
             h("p", { text: "What people searched for when Google showed the site, how often they clicked, and in which place it stood. Free." }), state(G), G.mail ? h("p", { class: "note" }, "Account: ", h("span", { class: "mono", text: G.mail })) : null,
             h("label", { class: "tick" }, gon, " Switched on"), h("label", { class: "code-l" }, "The key file, all of it", json), G.stored ? h("label", { class: "tick" }, gforg, " Remove this account") : null,
             h("ol", { class: "note steps-s" }, h("li", null, "In ", link("https://console.cloud.google.com/apis/library/searchconsole.googleapis.com", "Google Cloud"), " switch on the Search Console API."), h("li", null, "Make a ", link("https://console.cloud.google.com/iam-admin/serviceaccounts", "service account"), ", without any role, and a key of the type JSON."), h("li", null, "In ", link("https://search.google.com/search-console/users", "Search Console"), ", for each site, add its e-mail address as a user with the permission Restricted."))]),
-          card("Warpgate", !!W.url, function () { save("warpgate", "Warpgate", { url: wu.value.trim(), ssh_port: Number(wp.value) }); }, [
+          card("Warpgate", !!W.url, function () { save("warpgate", "Warpgate", { url: wu.value.trim(), ssh_port: Number(wp.value), ip: wi.value.trim() }); }, [
             h("p", { text: "A door of its own for SSH and Windows desktops, with a sign-in, a second factor and a recording. Each site's page then has a button to it." }),
-            h("label", { class: "code-l" }, "Its address; empty for none", wu), h("label", { class: "code-l" }, "Its port for SSH", wp),
+            h("label", { class: "code-l" }, "Its address, by name; empty for none", wu), h("label", { class: "code-l" }, "Its inside IP address, for people whose computer does not find the name", wi), h("label", { class: "code-l" }, "Its port for SSH", wp),
+            h("details", { class: "firstssh" }, h("summary", { text: "Setting it up, step by step" }), h("ol", { class: "note" },
+              h("li", null, "Let its name lead to its inside address, straight to the VM. Not through your website proxy: SSH does not go through there, and a proxy open to the internet has no business near the keys to your sites."),
+              h("li", null, "Put the name into the DNS your people use: in OPNsense, Services, Unbound DNS, Overrides. A public record alone is often not enough, because many routers and firewalls hide a name that leads to an inside address."),
+              h("li", null, "First password: on its VM ", h("code", { text: "doas gate-admin login" }), ", or on the Proxmox host, where copy and paste work, ", h("code", { text: "qm guest exec VMID -- gate-admin login" }), "."),
+              h("li", null, "Open it by its name and sign in as admin. By the IP address it takes the password and shows the sign-in page again."),
+              h("li", null, "Click your name at the top, change the password, and add an authenticator app under One-time passwords. Then make the code required for everybody: Config, Authentication, MFA enforcement, Require. In this order, or nobody gets in. Without that the password alone still opens it. Do both before you add the first site."),
+              h("li", null, "Then the sites: ", link("https://github.com/ironveilsystems1/hive/blob/main/docs/BOXES.md#gateway", "the manual"), "."))),
             h("p", { class: "note" }, "The Hive only links there. It has no account in Warpgate and no key to any VM. ", link("https://warpgate.null.page/", "About Warpgate"))])),
         h("p", null, h("button", { type: "button", class: "btn ghost", text: "Ask again now", onclick: function () { api("/api/v1/traffic/now", { method: "POST", body: {} }).then(function () { accounts("Asking; look again in a minute."); }).catch(function (e) { bad(up(e.message) + "."); }); } }))]);
     }).catch(k.fail);

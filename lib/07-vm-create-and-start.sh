@@ -129,7 +129,7 @@ _wasp_box_notes() {
 
 | | |
 |:--|:--|
-| Its pages | https://${VM_STATIC_IP:-its-address}/ |
+| Its pages | https://$(if [[ "$WASP_ROLE" == gate ]]; then printf '%s/ (by this name only)' "$HIVE_NAME"; else printf '%s/' "${VM_STATIC_IP:-its-address}"; fi) |
 | Name | ${HIVE_NAME} |
 | SSH | ${ADMIN_USER} at ${VM_STATIC_IP:-its-address} |
 | Commands | doas ${WASP_ROLE}-admin |
@@ -241,6 +241,17 @@ if [[ "$WASP_ROLE" != hive ]]; then
   echo "  The first boot installs it (3 to 5 minutes, most of it the download):"
   echo "    ssh ${ADMIN_USER}@${VM_IP:-<vm-ip>}"
   echo "    doas tail -f /var/log/wasp-box-install.log      it ends with what to do next"
+  echo ""
+  echo "  Its first passwords, here in this shell (in the VM's own console nothing can be pasted):"
+  if [[ "$WASP_ROLE" == gate ]]; then
+    echo "    qm guest exec ${VMID} -- gate-admin login"
+    echo "  Then open https://${HIVE_NAME}/ by that name. By its address it forgets the sign-in."
+    echo "  Your DNS, or each computer's hosts file, has to know it:   ${VM_STATIC_IP:-<vm-ip>} ${HIVE_NAME}"
+  else
+    echo "    qm guest exec ${VMID} -- stats-admin login hive       for the Hive"
+    echo "    qm guest exec ${VMID} -- stats-admin login admin      for https://${VM_STATIC_IP:-<vm-ip>}/"
+    echo "  https://${HIVE_NAME}/ says \"404 Not Found\" to people. That is right: it only counts."
+  fi
   echo ""
   wasp_support_links
   echo ""

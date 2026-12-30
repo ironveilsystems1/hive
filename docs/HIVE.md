@@ -666,7 +666,8 @@ one the VM reports from, unless you write another. Each change needs a fresh aut
 because who can change an address can send an administrator to a machine of his own. Compare the fingerprint the first time.
 
 **With [Warpgate](https://warpgate.null.page/)** ([BOXES.md](BOXES.md) makes a VM with it) the page has a button to it. Warpgate asks for the password and the second factor, records the
-session and keeps the keys. Type its address under Settings, and give each target there the VM's node name; if it has another name, write
+session and keeps the keys. Type its address by name and its inside IP address under Settings; each site's page then also says what to do
+when Warpgate does not open. Give each target there the VM's node name; if it has another name, write
 that on the site's page. The Hive has no account in Warpgate. Whoever has rights there is decided there: taking a user away from the
 Hive does not take away his rights in Warpgate.
 

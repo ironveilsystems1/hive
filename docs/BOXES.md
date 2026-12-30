@@ -69,16 +69,42 @@ useful, and it needs his yes.
 gateway is down or must be switched off, you need it.
 
 1. `bash install.sh`, then **3**. Name who may reach it (your VPN's range) and the addresses of the sites.
-2. `doas gate-admin login` shows the first password for **admin** at `https://` this VM. Change it and set up the one-time code before you add a site.
+2. Let its name lead to this VM's inside address, by your DNS or your hosts file. **Open it by that name**: by the bare address the password is
+   accepted and the sign-in forgotten at once. `doas gate-admin login` shows the first password for **admin**. Change it.
+   Click your name at the top and add an authenticator app under *One-time passwords*. **Then make the code required: *Config, Authentication, MFA enforcement*: Require.** In this order, or nobody gets in. Without that
+   the password alone still opens the gateway. Do both before you add a site.
 3. For each site: `doas gate-admin key` prints one line for `~/.ssh/authorized_keys` of the site's admin user. It works from this VM's address only.
    The site's firewall has to let this VM's address in on port 22, and so does the firewall between the networks.
 4. In Warpgate: a target for each site, named as the Hive names the VM, and a user for each person, with password **and** one-time code required.
-5. In the Hive: **Settings, Visitors and Connect**, Warpgate: its address, and 2222 for SSH.
+5. In the Hive: **Settings, Visitors and Connect**, Warpgate: its address by name, its inside IP address, and 2222 for SSH.
 
 - It can open port 22 on the addresses you named and nothing else, whatever happens inside it.
 - An interrupted first installation starts over by itself at the next boot. A finished one is never set up again.
 - Every session is recorded, on this VM. A recording shows whatever was on the screen, passwords too: decide who may watch them.
 - `gate-admin state`, `gate-admin logs`.
+
+## When something does not open
+
+| What you see | Why, and what helps |
+|:--|:--|
+| `404 Not Found` at the counter's public name | Right so. It takes visits and serves its script, nothing else. Umami's own pages: `https://` and the VM's **inside** address, from your admin network |
+| The VM's console in Proxmox stays black | Click into it and press Enter |
+| `Login incorrect` in that console | The user there is `root`, with the password you chose at the installation. `admin` is for the web pages only |
+| Nothing can be pasted into that console | You do not need it. In the Proxmox **host's** shell: `qm guest exec VMID -- gate-admin login`, or `stats-admin login admin`, `stats-admin login hive`. In the answer `\n` is the end of a line, not part of the password. Ctrl+Shift+C and Ctrl+Shift+V copy and paste there |
+| Warpgate takes the password and shows the sign-in page again | You opened it by its IP address. Its sign-in belongs to its name: open it by the name |
+| The browser cannot find Warpgate's name | The DNS you use does not know it, or hides it: many firewalls and routers drop a public answer that leads to an inside address. Add it there (OPNsense: *Services, Unbound DNS, Overrides*), or on the computer, below. It may take half an hour until a computer forgets that it did not find it |
+
+On one computer by hand, with your own address and name. Close the browser completely afterwards:
+
+```
+echo "10.0.8.20 gate.example.com" | sudo tee -a /etc/hosts                                              # Linux, Mac
+Add-Content "$env:windir\System32\drivers\etc\hosts" "10.0.8.20 gate.example.com"                     # Windows, PowerShell as administrator
+```
+
+The Hive shows this to your people on each site's page, *Connect*, with the right name and address, if you typed both under **Settings, Visitors and Connect**.
+
+**Do not put the gateway behind your website proxy.** Its name would then lead to the proxy, and SSH does not go through there. And the proxy is what the internet reaches,
+while the gateway holds the keys to all sites.
 
 ## Afterwards
 

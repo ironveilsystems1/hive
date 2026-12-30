@@ -284,7 +284,7 @@ class Traffic:
         return {"umami": dict(self.status["umami"], on=bool(u.get("on")), kind=u.get("kind", "own"), url="" if u.get("kind") == "cloud" else u.get("url", ""),
                               user=u.get("user", ""), pin=u.get("pin", ""), stored=bool(u.get("secret"))),
                 "google": dict(self.status["google"], on=bool(g.get("on")), mail=g.get("mail", ""), stored=bool(g.get("pem"))),
-                "connect": {"url": w.get("url", ""), "ssh_port": w.get("ssh_port", 2222)}}
+                "connect": {"url": w.get("url", ""), "ssh_port": w.get("ssh_port", 2222), "ip": w.get("ip", "")}}
 
     def on(self, sid):
         return bool((self.settings().get(sid) or {}).get("on"))
@@ -694,7 +694,12 @@ class Traffic:
         with self.lock:
             all_ = self.settings()
             url = self._url(given["url"], "Warpgate") if str(given.get("url") or "").strip() else ""
-            all_["connect"] = {"url": url, "ssh_port": self._port(given.get("ssh_port", 2222))}
+            ip = str(given.get("ip") or "").strip()
+            try:
+                ip = str(ipaddress.ip_address(ip)) if ip else ""
+            except ValueError:
+                raise Refused("Warpgate's inside address: an IP address, such as 10.0.0.5") from None
+            all_["connect"] = {"url": url, "ssh_port": self._port(given.get("ssh_port", 2222)), "ip": ip}
             self._write(all_)
             return all_["connect"]
 
@@ -743,7 +748,8 @@ class Traffic:
             host = urllib.parse.urlsplit(w["url"]).hostname
             who = me if re.fullmatch(r"[A-Za-z0-9._-]+", me or "") else "YOUR-NAME"
             t = out["target"]
-            out["gate"] = {"url": w["url"], "line": "ssh %s -p %d" % (("'%s:%s@%s'" if " " in t else "%s:%s@%s") % (who, t, host), w.get("ssh_port", 2222))}
+            # name, ip: for the line of a hosts file, on a computer whose DNS does not know the name (2.20).
+            out["gate"] = {"url": w["url"], "name": host, "ip": w.get("ip", ""), "line": "ssh %s -p %d" % (("'%s:%s@%s'" if " " in t else "%s:%s@%s") % (who, t, host), w.get("ssh_port", 2222))}
         return out
 
     def ssh_config(self, c, rows, me):

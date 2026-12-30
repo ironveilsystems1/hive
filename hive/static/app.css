@@ -421,7 +421,7 @@ td > details.off { margin: 0; padding: 0; border: 0; } .dense td.muted.opt { whi
 .vpart .ogrid{grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr))}.vpart .ogrid.two{grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr))}
 .cmd{display:flex;gap:.5rem;align-items:center;margin:.3rem 0 .8rem}.cmd code{flex:1;min-width:0;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:.45rem .6rem;font:12.5px/1.45 var(--mono);overflow-wrap:anywhere}
 .connect p{margin:.4rem 0}.gate{border-bottom:1px solid var(--border);margin-bottom:.8rem}.gate .btn{display:inline-block}.gate .btn:hover{color:#14110c}
-.firstssh{margin:.6rem 0}.firstssh summary{cursor:pointer;color:var(--accent)}.firstssh ol{margin:.6rem 0;padding-left:1.2rem}.firstssh li{margin:.55rem 0}
+.firstssh{margin:.6rem 0}.firstssh summary{cursor:pointer;color:var(--accent)}.firstssh ol{margin:.6rem 0;padding-left:1.2rem}.firstssh li{margin:.55rem 0}.firstssh .cmd{margin:.35rem 0}
 .cform label,.svc .code-l{display:grid;gap:.25rem;margin:.55rem 0}.cform input,.svc input[type=text],.svc input[type=password],.svc input[type=number],.svc textarea{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:.45rem .55rem;box-sizing:border-box;width:100%;font:inherit}.svc textarea{font:12px/1.4 var(--mono);resize:vertical}
 .cform input.code,.svc input[type=number],.cform input[type=number]{width:9rem}
 .steps-s{padding-left:1.2rem}.steps-s li{margin:.25rem 0}.link{text-decoration:underline}

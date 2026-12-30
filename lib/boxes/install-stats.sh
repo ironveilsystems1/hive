@@ -92,6 +92,7 @@ cat <<EOF
     3. Each site:
          doas stats-admin add example.org
        and run the line it prints on that site's VM.
-    Umami's own pages: https://THIS-VM/    doas stats-admin login admin
+    Umami's own pages: https:// and this VM's inside address.   doas stats-admin login admin
+    https://$NAME/ says "404 Not Found" to people. That is right: it only counts.
 
 EOF

@@ -558,6 +558,7 @@ class Http(unittest.TestCase):
             self.assertEqual({s["node"]: s["traffic"] for s in json.loads(get("visitors", ck)[1])["sites"]}["a1"], {})
             self.assertEqual(json.loads(get("node/a1", ck)[1])["traffic"], {})
             full = json.loads(get("node/a1", ops)[1])["connect"]
+            self.assertEqual((full["gate"]["name"], full["gate"]["ip"]), ("gate.example", ""), "for a hosts file")
             self.assertEqual((full["line"], full["gate"]["line"]), ("ssh -i ~/.ssh/a1 -p 2200 adm@10.9.9.9", "ssh ops:a1@gate.example -p 2222"))
             st, raw = get("ssh-config", ops)
             self.assertIn(b"Host a1\n  HostName 10.9.9.9\n  User adm\n  Port 2200\n  IdentityFile ~/.ssh/a1\n", raw)
@@ -1242,7 +1243,9 @@ class Visitors(unittest.TestCase):
         for g in ({"user": "root"}, {"user": "a b"}, {"user": "-oProxyCommand=x"}, {"host": "-x"}, {"host": "a;b"}, {"port": 0}, {"port": "x"}, {"target": "a:b"}, {"target": "a'b"}):
             with self.assertRaises(R, msg=g):
                 self.t.save_node("n1", g)
-        for g in ({"url": "http://10.0.0.1:8888"}, {"url": "https://w.example", "ssh_port": 70000}, {"url": "javascript:alert(1)"}):
+        self.assertEqual(self.t.save_connect({"url": "https://w.example", "ip": " 10.9.0.5 "})["ip"], "10.9.0.5")
+        for g in ({"url": "http://10.0.0.1:8888"}, {"url": "https://w.example", "ssh_port": 70000}, {"url": "javascript:alert(1)"},
+                  {"url": "https://w.example", "ip": "gate"}, {"url": "https://w.example", "ip": "10.0.0.5 evil.example"}, {"url": "https://w.example", "ip": '1.1.1.1"; rm'}):
             with self.assertRaises(R, msg=g):
                 self.t.save_connect(g)
 

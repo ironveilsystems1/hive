@@ -64,6 +64,12 @@ if command -v minisign >/dev/null 2>&1; then
   case "$(v "$K")" in DIE*match*) _p "a changed file is refused" ;; *) _f "changed file" "$(v "$K")" ;; esac
 fi
 
+# ── What people are told (2.20) ──
+_is "the installer names Warpgate by its name, not by the VM" "$(grep -c 'https://THIS-VM' "$B/install-gate.sh")" 0
+for w in 'qm guest exec' 'etc/hosts' 'website proxy' 'by its IP address'; do grep -q -- "$w" "$REPO/docs/BOXES.md" || _f "the manual: $w" ""; done
+for w in 'etc/hosts' 'never by its IP address' 'Unbound DNS' 'gate-admin login'; do grep -q -- "$w" "$REPO/hive/static/visitors.js" || _f "the Hive says: $w" ""; done
+_p "the Hive and the manual say what to do when Warpgate does not open"
+
 # ── What install.sh leaves on the disk ──
 for r in stats gate; do
   M="$T/mnt-$r"; mkdir -p "$M"

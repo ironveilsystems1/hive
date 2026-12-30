@@ -56,8 +56,10 @@ say "✔ Warpgate $WARPGATE_VERSION is running."
 cat <<EOF
 
   Next:
-    1. https://THIS-VM/ as admin. The first password: doas gate-admin login
-       Change it, and turn on the one-time code for admin before anything else.
+    1. https://$NAME/ as admin, by this name: by its address Warpgate forgets the sign-in at once.
+       The name has to lead to this VM, by your DNS or your hosts file. The first password: doas gate-admin login
+       Change it, add an authenticator app under your name, and only then make it required:
+       Config, Authentication, MFA enforcement, Require. Before you add a site.
     2. The key a site has to accept:  doas gate-admin key
     3. The Hive, Settings, Visitors and Connect: https://$NAME, SSH port 2222.
 
