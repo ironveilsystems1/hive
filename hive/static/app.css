@@ -376,3 +376,14 @@ td > details.off { margin: 0; padding: 0; border: 0; } .dense td.muted.opt { whi
   .paper { box-shadow: none; padding: 0; margin: 0; max-width: none; font-size: 12px; } .r-two { grid-template-columns: 1fr 1fr; } .paper h2 { break-after: avoid; } .paper tr, .r-two, .r-figs, .r-daily, .r-how { break-inside: avoid; } .paper thead { display: table-header-group; }
 }
 .toolbar .r-check input { min-width: 0; width: auto; } .r-bars > div { grid-template-columns: minmax(0, 1.2fr) minmax(40px, 1fr) 42px 34px; } .r-bars b { text-align: right; }
+
+/* From outside (2.12) */
+.ogrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(19rem,1fr));gap:1.25rem 2rem;margin-top:.75rem}
+.ogrid h3{margin:0 0 .4rem;font-size:.9rem}
+.olist{list-style:none;margin:0;padding:0}
+.olist>li{display:grid;grid-template-columns:1.4rem minmax(0,1fr);gap:.35rem;padding:.35rem 0;overflow-wrap:anywhere}
+.olist.wide>li{padding:.75rem 0;border-top:1px solid var(--border)}
+.olist .tags{margin-top:.45rem}
+.omark{font-weight:700;text-align:center}
+.oeach{margin:.4rem 0 0;padding-left:1.1rem}
+#nav a{white-space:nowrap}

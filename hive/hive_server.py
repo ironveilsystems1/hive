@@ -143,6 +143,9 @@ CREATE TABLE IF NOT EXISTS audit (
   at INTEGER NOT NULL, actor TEXT, action TEXT, detail TEXT, ip TEXT);
 CREATE TABLE IF NOT EXISTS wazuh (
   node TEXT PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS outside (          -- 2.12: the site as an outside checker sees it
+  node TEXT PRIMARY KEY, received_at INTEGER NOT NULL, body TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS links_inventory (
   node TEXT PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS linkcheck (
@@ -516,6 +519,8 @@ def validate_report(rep):
                 return "%s.%s must be a list" % (sec, k)
     if "host" in rep and not (isinstance(rep["host"], dict) and isinstance(rep["host"].get("findings", []), list)):
         return "host must be an object with a list of findings"
+    if "outside" in rep and not isinstance(rep["outside"], dict):
+        return "outside must be an object"
     if "links" in rep:
         if not isinstance(rep["links"], dict):
             return "links must be an object"
@@ -677,6 +682,27 @@ def place_of(all_places, node, ip):
 
 # ── Links to other sites (10.34) ─────────────────────────────────────────────
 DOMAIN_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)+$")
+
+
+OUTSIDE_GROUPS = ("connection", "headers", "page", "domain", "mail")
+OUTSIDE_STATES = ("fix", "weak", "unknown", "pass")
+
+
+def clean_outside(o):
+    """What wasp-outside.sh found (WASP 10.86), as kept here: known groups and
+    states, at most 60 points, every field short. Parts of it come from the site
+    and from public DNS, which strangers write."""
+    items, seen = [], set()
+    for i in (o.get("items") if isinstance(o.get("items"), list) else [])[:60]:
+        if not isinstance(i, dict) or i.get("group") not in OUTSIDE_GROUPS or i.get("state") not in OUTSIDE_STATES:
+            continue
+        pid = str(i.get("id", ""))
+        if not re.fullmatch(r"[a-z0-9_]{1,30}", pid) or pid in seen:
+            continue
+        seen.add(pid)
+        items.append({"group": i["group"], "id": pid, "state": i["state"], "what": _s(i.get("what"), 200),
+                      "do": _s(i.get("do"), 240)})
+    return {"at": _n(o.get("at"), 0, int(time.time()) + 600), "host": _s(o.get("host"), 253), "items": items}
 
 
 def clean_inventory(domains):
@@ -1287,7 +1313,7 @@ def make_handler(hive):
             scope = self._scope(user)
             # A list of what a client may ask for, not of what he may not: a page made
             # later is closed to him until somebody has thought about it.
-            if scope is not None and not re.fullmatch(r"/api/v1/(fleet|attacks|attacks/log|attacks\.csv|blocks|vulns|frameworks|monthly|node/[^/]+|compliance/[^/]+)", path):
+            if scope is not None and not re.fullmatch(r"/api/v1/(fleet|attacks|attacks/log|attacks\.csv|blocks|vulns|outside|frameworks|monthly|node/[^/]+|compliance/[^/]+)", path):
                 return self._send(403, {"error": "not for this account"})
             if path == "/api/v1/fleet":
                 return self._send(200, self.fleet(now, scope))
@@ -1302,6 +1328,8 @@ def make_handler(hive):
                 return self._send(200, self.blocks(now, scope))
             if path == "/api/v1/vulns":
                 return self._send(200, self.vulns(now, scope))
+            if path == "/api/v1/outside":
+                return self._send(200, self.outside(now, scope))
             if path == "/api/v1/monthly":
                 return self.monthly(now, q, scope)
             if path == "/api/v1/audit.csv":
@@ -1607,6 +1635,28 @@ def make_handler(hive):
                     on.append(node)
             return {"now": int(now), "sites": sites, "findings": list(once.values())}
 
+        def outside(self, now, scope=None):
+            """What an outside checker says about each site (2.12). A point is
+            sent once, with the sites it is on, as the flaws are."""
+            once, sites = {}, []
+            with hive.store.conn() as c:
+                for n in self._nodes(c, scope):
+                    r = c.execute("SELECT body FROM outside WHERE node=?", (n["name"],)).fetchone()
+                    o = json.loads(r["body"]) if r else {"at": 0, "host": "", "items": []}
+                    k = {s: 0 for s in OUTSIDE_STATES}
+                    for i in o["items"]:
+                        k[i["state"]] += 1
+                        if i["state"] == "pass":
+                            continue
+                        p = once.setdefault((i["group"], i["id"], i["state"]), {"group": i["group"], "id": i["id"], "state": i["state"], "on": []})
+                        p["on"].append({"node": n["name"], "what": i["what"], "do": i["do"]})
+                    dom = o["host"]
+                    if not dom:
+                        l = hive.latest(c, n["name"])
+                        dom = _s(json.loads(l["body"]).get("domain"), 253) if l else ""
+                    sites.append(dict(k, node=n["name"], client=n["client"], domain=dom, at=o["at"]))
+            return {"now": int(now), "sites": sites, "points": list(once.values())}
+
         # The library, as the people see it.
         def library(self, now):
             if cfg["LIBRARY"] != "1":
@@ -1794,6 +1844,7 @@ def make_handler(hive):
                     (name, int(now) - days * 86400)).fetchall()
                 wz = c.execute("SELECT * FROM wazuh WHERE node=?", (name,)).fetchone()
                 links = node_links(c, name, cfg, now)
+                outs = c.execute("SELECT body FROM outside WHERE node=?", (name,)).fetchone()
             if not r:
                 return self._send(200, {"node": name, "client": n["client"], "state": "never"})
             rep = with_hive_facts(json.loads(r["body"]), wz, now, int(cfg["WAZUH_POLL_MINUTES"]), links)
@@ -1821,6 +1872,7 @@ def make_handler(hive):
                 "wazuh": json.loads(wz["body"]) if wz and full else None,
                 "wazuh_at": wz["at"] if wz and full else None,
                 "wazuh_status": hive.wazuh.status if full else None,
+                "outside": json.loads(outs["body"]) if outs else None,
                 "links": links, "linkcheck_status": hive.links.status})
 
         # ── POST ─────────────────────────────────────────────────────────
@@ -1914,6 +1966,9 @@ def make_handler(hive):
             inv = None
             if isinstance(rep.get("links"), dict) and isinstance(rep["links"].get("domains"), list):
                 inv = clean_inventory(rep["links"].pop("domains"))
+            # 2.12: once a day on the VM, in every report: kept once, not 96 times a day.
+            out = rep.pop("outside", None)
+            out = clean_outside(out) if isinstance(out, dict) else None
             now = int(time.time())
             with hive.store.lock, hive.store.conn() as c:
                 # Kept once, in tables of their own, not in every stored report.
@@ -1928,6 +1983,8 @@ def make_handler(hive):
                     intake_add(c, node, "reports", len(body) + 200, now)
                     c.execute("INSERT INTO reports VALUES (?,?,?,?,?)", (node, now, rep.get("sent_at"), ip, body))
                     count_day(c, node, now, rep)
+                if out and out["at"] and not full:
+                    c.execute("INSERT OR REPLACE INTO outside VALUES (?,?,?)", (node, now, json.dumps(out)))
                 if inv is not None and not full:
                     c.execute("INSERT OR REPLACE INTO links_inventory VALUES (?,?,?)", (node, now, json.dumps(inv)))
             if full:

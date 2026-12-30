@@ -17,6 +17,7 @@ you today, who is attacking, which flaws are open, and which controls are on.
 |---|---|
 | **Fleet** | Which site needs me? Health, flaws, malware, file integrity, backups, and what is open. A site that stops reporting turns stale after 45 minutes. A few sites are tiles; many are a list of clients, the worst first, with a map of one hexagon a site |
 | **Attacks** | Who, from where, at which site, and was it blocked? A live map with each of your locations on it, a year of history, and a log you can search or download |
+| **From outside** | What sites like web-check.xyz say about each site, what to do, and whose job it is |
 | **Flaws** | Every known flaw by site or by CVE, with the fix. What several servers share is listed once. One nobody can use there is marked, with the reason |
 | **Library** | Paid themes and plugins, signed by you, that each site fetches and checks itself |
 | **Compliance** | The same evidence against CIS v8, PCI DSS, HIPAA, SOC 2 and NIST, and plainly what a site cannot show |
@@ -160,8 +161,8 @@ report is only what a site says about itself, and the page tells you so.
 On the Proxmox host, as root, from a signed release:
 
 ```sh
-scp wasp-hive-2.11.tar.gz root@pve:/root/     # from your workstation
-tar -xzf wasp-hive-2.11.tar.gz && cd wasp-hive-2.11
+scp wasp-hive-2.12.tar.gz root@pve:/root/     # from your workstation
+tar -xzf wasp-hive-2.12.tar.gz && cd wasp-hive-2.12
 apt install -y minisign                       # if the host lacks it
 ./install.sh
 ```
@@ -206,7 +207,7 @@ Signed with the same minisign key as WASP (`WASP_PUBKEY` in `install.sh`;
 also published at `minisign._wasp.ironveil.systems`). Check a download:
 
 ```sh
-minisign -Vm wasp-hive-2.11.tar.gz -P <key from install.sh>
+minisign -Vm wasp-hive-2.12.tar.gz -P <key from install.sh>
 ```
 
 ## Licence

@@ -147,6 +147,58 @@ window.HIVE_PAGES = function (k) {
     }).catch(k.fail);
   }
 
+  // ── The sites as an outside checker sees them (2.12) ──────────────────────
+  var OG = [["connection", "The connection", "Set at the proxy"], ["headers", "Headers", "WASP sends them; the proxy must pass them on"], ["page", "The page", "WASP, WordPress or a plugin"], ["domain", "The domain", "Set at the DNS provider"], ["mail", "Mail", "Set at the DNS provider"]];
+  var OS = { fix: ["✗", "bad", "worth fixing"], weak: ["!", "meh", "could be better"], unknown: ["·", "muted", "no answer"], pass: ["✓", "good", "in order"] }, OR = { fix: 0, weak: 1, unknown: 2, pass: 3 };
+  function mark(s) { return h("span", { class: "omark " + OS[s][1], role: "img", "aria-label": OS[s][2], text: OS[s][0] }); }
+  function outsidePanel(o) {
+    if (!o) return h("p", { class: "muted", text: "Not looked at yet. WASP 10.86 and later does it every day; on the VM: doas wasp-outside.sh check" });
+    var known = o.items.filter(function (i) { return i.state !== "unknown"; }), good = known.filter(function (i) { return i.state === "pass"; });
+    return h("div", null, h("p", { class: "muted", text: good.length + " of " + known.length + " in order, looked at " + ago(o.at) + ". The same things sites like web-check.xyz look at." }),
+      h("div", { class: "ogrid" }, OG.map(function (g) {
+        var l = o.items.filter(function (i) { return i.group === g[0]; }).sort(function (a, b) { return OR[a.state] - OR[b.state]; });
+        if (!l.length) return null;
+        return h("div", null, h("h3", { text: g[1] }), h("ul", { class: "olist" }, l.map(function (i) {
+          return h("li", null, mark(i.state), h("div", null, i.what, i.state !== "pass" && i.do ? h("div", { class: "note", text: i.do }) : null));
+        })));
+      })));
+  }
+  var oby = "point";
+  function outside() {
+    api("/api/v1/outside").then(function (d) {
+      k.chrome(true, null);
+      var S = {}, looked = d.sites.filter(function (s) { return s.at; }), none = d.sites.filter(function (s) { return !s.at; }), body;
+      d.sites.forEach(function (s) { S[s.node] = s; });
+      function nm(n) { return (S[n] && S[n].domain) || n; }
+      function to(n) { return "#/node/" + encodeURIComponent(n); }
+      function all(st) { return d.points.filter(function (p) { return p.state === st; }); }
+      if (oby === "point") {
+        body = OG.map(function (g) {
+          var l = d.points.filter(function (p) { return p.group === g[0]; }).sort(function (a, b) { return OR[a.state] - OR[b.state] || b.on.length - a.on.length; });
+          if (!l.length) return null;
+          return h("section", { class: "panel gap" }, h("div", { class: "page-head" }, h("h1", { text: g[1] }), h("span", { class: "muted", text: g[2] })), h("ul", { class: "olist wide" }, l.map(function (p) {
+            // The same point often reads the same on every site: said once then.
+            var same = p.on.every(function (o) { return o.what === p.on[0].what; }), sameDo = p.on.every(function (o) { return o.do === p.on[0].do; });
+            return h("li", null, mark(p.state), h("div", null, h("b", { text: same ? p.on[0].what : p.on.length + " sites, each in its own way" }), sameDo && p.on[0].do ? h("div", { class: "note", text: p.on[0].do }) : null,
+              same && sameDo ? h("div", { class: "tags" }, p.on.map(function (o) { return h("a", { class: "tag", href: to(o.node), text: nm(o.node) }); })) :
+                h("ul", { class: "oeach" }, p.on.map(function (o) { return h("li", null, h("a", { href: to(o.node), text: nm(o.node) }), same ? null : ": " + o.what, !sameDo && o.do ? h("div", { class: "note", text: o.do }) : null); }))));
+          })));
+        });
+        if (!d.points.length && looked.length) body = h("p", { class: "empty", text: "Everything is in order on all of them." });
+      } else {
+        body = h("div", { class: "panel gap" }, table(["Site", "Client", "In order", "Worth fixing", "Could be better", "No answer", "Looked at"], looked.slice().sort(function (a, b) { return b.fix - a.fix || b.weak - a.weak || nm(a.node).localeCompare(nm(b.node)); }).map(function (s) {
+          return [h("a", { href: to(s.node), text: nm(s.node) }), h("span", { text: s.client || "–" }), h("span", { class: "mono", text: s.pass + " of " + (s.pass + s.fix + s.weak) }), h("span", { class: "mono " + (s.fix ? "bad" : "muted"), text: s.fix }), h("span", { class: "mono " + (s.weak ? "meh" : "muted"), text: s.weak }), h("span", { class: "mono muted", text: s.unknown }), h("span", { class: d.now - s.at > 3 * 86400 ? "bad" : "muted", text: ago(s.at) })];
+        }), "No site has looked yet."));
+      }
+      k.show([h("div", { class: "page-head" }, h("h1", { text: "From outside" })),
+        h("p", { class: "note", text: "What a stranger's checker, such as web-check.xyz, says about your sites. Each VM looks at its own site once a day. A good grade means a tidy front door; it says nothing about an old plugin, which is under Flaws." }),
+        h("div", { class: "kpis" }, kpi(all("fix").length, "Kinds of thing to fix", all("fix").length ? "warning" : "zero"), kpi(all("weak").length, "Could be better", ""), kpi(looked.length, "Sites looked at", ""), kpi(none.length, "Not yet", none.length ? "stale" : "zero")),
+        h("div", { class: "toolbar" }, seg([["point", "By point"], ["site", "By site"]], oby, "Group", function (v) { oby = v; outside(); })), body,
+        none.length ? k.panel("Not looked at yet: WASP 10.86 and later does it", "gap", h("div", { class: "tags" }, none.map(function (s) { return h("a", { class: "tag", href: to(s.node), text: nm(s.node) }); }))) : null]);
+      k.schedule(outside);
+    }).catch(k.fail);
+  }
+
   // ── Flaws, per site ────────────────────────────────────────────────────────
   var by = "site", sev = "all", sq = "";
   var RANK = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
@@ -543,5 +595,5 @@ window.HIVE_PAGES = function (k) {
     p1.focus();
   }
   k.num = num; k.country = country; k.short = short;
-  return { report: window.HIVE_REPORT(k), users: function () { users(); }, setup: setup, attacks: attacks, vulns: vulns, wazuh: wazuh, library: function () { libraryPage(); } };
+  return { report: window.HIVE_REPORT(k), users: function () { users(); }, setup: setup, attacks: attacks, vulns: vulns, outside: outside, outsidePanel: outsidePanel, wazuh: wazuh, library: function () { libraryPage(); } };
 };

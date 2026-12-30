@@ -491,6 +491,46 @@ class Http(unittest.TestCase):
         with self.hive.store.lock, self.hive.store.conn() as c:
             c.execute("UPDATE accounts SET clients=? WHERE name='cas'", (json.dumps(clients),))
 
+    def test_the_outside_view(self):
+        """2.12: kept once per VM, cleaned, one point once with its sites, and
+        a client sees its own."""
+        now, item = int(time.time()), lambda i, s, w="w", d="d": {"group": "mail", "id": i, "state": s, "what": w, "do": d}
+        bad = {"at": now, "host": "one.example\n<b>", "items": [item("dmarc", "fix", "No DMARC\x00", "add"), item("dmarc", "pass"), item("spf", "pass"),
+               item("x y", "fix"), item("q", "broken"), {"group": "evil", "id": "a", "state": "fix"}, 7] + [item("n%d" % i, "weak", "w" * 900) for i in range(2)]}
+        ck = self.two_clients(now)
+        ops = {"Cookie": "hive_session=" + "o" * 40}
+        with self.hive.store.lock, self.hive.store.conn() as c:
+            c.execute("INSERT INTO sessions VALUES (?,?,?,?,?)", (hs.sha256_hex("o" * 40), "ops", now, now + 3600, ""))
+            for n in ("a1", "b1"):
+                c.execute("UPDATE nodes SET token_hash=? WHERE name=?", (hs.sha256_hex("tok-" + n[0]), n))
+        try:
+            self.assertEqual(self.ingest({"schema": 1, "outside": []})[0].status, 400)
+            for _ in range(2):
+                self.assertEqual(self.ingest({"schema": 1, "outside": bad}, "tok-a", "a1")[0].status, 200)
+            self.assertEqual(self.ingest({"schema": 1, "outside": {"at": now, "host": "b.example", "items": [item("dmarc", "fix", "No DMARC", "add")]}}, "tok-b", "b1")[0].status, 200)
+            with self.hive.store.conn() as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM outside WHERE node='a1'").fetchone()[0], 1)
+                self.assertNotIn("outside", c.execute("SELECT body FROM reports WHERE node='a1' ORDER BY received_at DESC").fetchone()[0])
+            full = json.loads(self.req("GET", "/api/v1/outside", headers=ops)[1])
+            pt = [p for p in full["points"] if p["id"] == "dmarc"]
+            self.assertEqual((len(pt), sorted(o["node"] for o in pt[0]["on"])), (1, ["a1", "b1"]))
+            self.assertEqual(pt[0]["on"][0]["what"], "No DMARC")
+            self.assertEqual(sorted(p["id"] for p in full["points"]), ["dmarc", "n0", "n1"], "unknown groups, states and ids are dropped, and what is in order is not a point")
+            self.assertTrue(all(len(o["what"]) <= 200 for p in full["points"] for o in p["on"]))
+            self.assertEqual([(s["fix"], s["weak"], s["pass"]) for s in full["sites"] if s["node"] == "a1"], [(1, 2, 1)])
+            # An old VM sends none: what is there stays, and nothing breaks.
+            self.assertEqual(self.ingest({"schema": 1, "outside": {"at": 0, "items": []}}, "tok-a", "a1")[0].status, 200)
+            self.grant("Client A")
+            mine = json.loads(self.req("GET", "/api/v1/outside", headers=ck)[1])
+            self.assertEqual([s["node"] for s in mine["sites"]], ["a1", "a2"])
+            self.assertEqual({o["node"] for p in mine["points"] for o in p["on"]}, {"a1"})
+            self.assertEqual(json.loads(self.req("GET", "/api/v1/node/a1", headers=ck)[1])["outside"]["host"], "one.example<b>")
+        finally:
+            with self.hive.store.conn() as c:
+                c.execute("DELETE FROM outside")
+                c.execute("DELETE FROM sessions WHERE user='ops'")
+            self.forget_two_clients()
+
     def test_a_clients_account_sees_its_own_sites_only(self):
         now = int(time.time())
         ck = self.two_clients(now)

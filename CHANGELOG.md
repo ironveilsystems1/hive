@@ -3,6 +3,15 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.12 — What a stranger's checker says
+
+- **From outside**, a new page: what sites like web-check.xyz would say about every site, by point or by site, with
+  what to do and whose job it is: the proxy, WASP, or the domain's DNS, with the record to add. The same is on each site's page.
+  Needs WASP 10.86 on the VM, which looks once a day. Sites that have not looked yet are named.
+- It does not change a site's colour. A missing DNS record is worth a line, not an alarm.
+- Client accounts see their own sites only.
+- Kept once per site, not in every report.
+
 ## 2.11 — A client's own view, and a report to send
 
 - **Client accounts.** A sign-in that sees only the sites of the clients you tick, and nothing until you tick one.

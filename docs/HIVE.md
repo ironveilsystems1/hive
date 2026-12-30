@@ -235,7 +235,7 @@ administrator's own authenticator.
 
 | | Administrator | Viewer | Client (2.11) |
 |---|---|---|---|
-| Fleet, attacks, flaws, compliance, report | all sites | all sites | the sites of the clients you tick |
+| Fleet, attacks, flaws, from outside, compliance, report | all sites | all sites | the sites of the clients you tick |
 | Wazuh | yes | yes | no |
 | Library | add, remove | look | no |
 | Users, and the list of sign-ins | yes | no | no |
@@ -358,6 +358,21 @@ disk is full and nobody's reports arrive. So a VM has limits, in `/etc/wasp-hive
 Past a limit, only that VM's new data is refused. What is stored stays, and no other VM is
 affected. The audit log gets `intake-limit` with the VM's name, once a day: **look at that VM**.
 
+## From outside (2.12)
+
+![From outside: each point once, with the sites it is on and what to do](hive-outside.webp)
+
+Clients send you the picture that a site like web-check.xyz makes of their website. Every VM with
+WASP 10.86 looks at the same things once a day, and this page puts them together.
+
+- **By point** is a work list: "no DMARC record", on these four sites, with the record to add. The heading says whose job it is: the proxy, WASP, or the domain's DNS.
+- **By site** is one line each: how many of the points are in order.
+- **It never changes a site's colour.** A missing DNS record is worth a line, not an alarm at night.
+- **No answer** is its own mark. A question nobody answered is not a missing record.
+
+The VM decides what it reports, and a broken-into VM can lie about itself here as anywhere.
+[What the points mean, and what checkers complain about without reason](https://github.com/ironveilsystems1/WASP/blob/main/docs/reference/outside-check.md)
+
 ## Flaws marked "not affected" (2.4)
 
 ![The Flaws page: what the servers share is listed once, then what each site has of its own](hive-flaws.png)
@@ -394,6 +409,7 @@ report costs a few file reads and three `podman exec` calls.
 | `attacks`, `blocks` | what CrowdSec saw and blocked on this VM's own site; also sent every two minutes by `live` |
 | `host` | the daily scan of Alpine, Podman and the running images: every flaw with a fix, and why it is "not affected" where that holds |
 | `seo` | whether search engines may index the site, and pages without a description |
+| `outside` | WASP 10.86: what the daily `wasp-outside.sh` found: 24 points, each in order or not, with what to do. Kept once per VM |
 | `egress.temporary` | what `wasp-egress` has open temporarily, and when it closes |
 | `controls` | MFA, admin IP restriction, login slug, egress proxy, VM egress restriction, profile, release signature, alert mail, heartbeat, vulnerability sources |
 | `links` | 10.34: how many other sites the content links to, how many the VM's own check flagged, and whether Cloudflare's family filter was usable; once a day also `domains`, the list itself (see *Where links lead*) |

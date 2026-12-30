@@ -106,7 +106,7 @@
     document.getElementById("nav").hidden = !on;
     document.getElementById("topright").hidden = !on;
     if (!on) return;
-    var route = (/^#\/(compliance|attacks|flaws|wazuh|library|users|report)/.exec(location.hash) || [0, "fleet"])[1];
+    var route = (/^#\/(compliance|attacks|flaws|outside|wazuh|library|users|report)/.exec(location.hash) || [0, "fleet"])[1];
     document.querySelectorAll("#nav a").forEach(function (a) { a.classList.toggle("on", a.getAttribute("data-nav") === route); });
     stamp();
     if (data && data.wazuh) {
@@ -405,6 +405,7 @@
         panel("Integrity", "span-3", integrityPanel(r.integrity || {})),
         panel("Egress open now", "span-3", egressPanel((r.egress || {}).temporary || [])),
         panel("Links to other sites", "span-12", linksPanel(d.links || {}, d.linkcheck_status || {})),
+        panel("From outside: what a site checker would say", "span-12", pages.outsidePanel(d.outside)),
         panel("Search engines", "span-12", seoPanel(r.seo || {})),
         me.role === "client" ? null : panel("Wazuh", "span-12", wazuhPanel(d)),
         panel("Compliance evidence", "span-12", compliancePanel(d.compliance || {})),
@@ -703,6 +704,7 @@
     if (hsh.indexOf("#/compliance") === 0) return complianceView();
     if (hsh.indexOf("#/attacks") === 0) return pages.attacks();
     if (hsh.indexOf("#/flaws") === 0) return pages.vulns();
+    if (hsh.indexOf("#/outside") === 0) return pages.outside();
     if (hsh.indexOf("#/wazuh") === 0) return pages.wazuh();
     if (hsh.indexOf("#/library") === 0) return pages.library();
     if (hsh.indexOf("#/report") === 0) return pages.report();
