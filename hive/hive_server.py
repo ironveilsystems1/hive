@@ -195,6 +195,15 @@ class Store:
                 c.execute("INSERT OR IGNORE INTO accounts (name, role) SELECT name, 'admin' FROM users")
             if "clients" not in [r["name"] for r in c.execute("PRAGMA table_info(accounts)")]:     # 2.11
                 c.execute("ALTER TABLE accounts ADD COLUMN clients TEXT DEFAULT ''")
+            # 2.13 to 2.15 kept the path of a link that was looked up, and a path can
+            # hold a secret (2.16). Those answers go, and the list of what happened
+            # keeps the site only. Overwritten in the file, not only marked as free.
+            c.execute("PRAGMA secure_delete=ON")
+            c.execute("DELETE FROM lookups WHERE url NOT LIKE '%/' OR length(url)-length(replace(url,'/',''))<>3")
+            for r in c.execute("SELECT rowid, detail FROM audit WHERE action='lookup'").fetchall():
+                cut = re.sub(r"(https?://[^/\s]+/)\S.*", r"\1", r["detail"] or "", flags=re.S)
+                if cut != r["detail"]:
+                    c.execute("UPDATE audit SET detail=? WHERE rowid=?", (cut, r["rowid"]))
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -1725,7 +1734,7 @@ def make_handler(hive):
         # ── Look into it (2.13) ──────────────────────────────────────────
         # Anybody but a client's account may look and use what is our own; asking
         # somebody else costs quota, perhaps money, and is for administrators.
-        def lookup_page(self, user, now, text):
+        def lookup_page(self, user, now, text, scope="site"):
             res = {"enabled": hive.desk.enabled, "admin": self._role(user) == "admin", "services": hive.desk.states(now),
                    "list": {k: hive.desk.status[k] for k in ("phish_at", "phish_error")}}
             if not text:
@@ -1733,7 +1742,7 @@ def make_handler(hive):
                     res["recent"] = [dict(r) for r in c.execute("SELECT host, MAX(at) AS at, COUNT(*) AS n FROM lookups GROUP BY host ORDER BY 2 DESC LIMIT 12")]
                 return self._send(200, res)
             try:
-                t = lookup.target(text)
+                t = lookup.target(text, scope)
             except lookup.Refused as e:
                 return self._send(400, {"error": str(e)})
             res["target"] = t
@@ -1761,7 +1770,8 @@ def make_handler(hive):
                 return self._send(401, {"error": "login required"})
             role = self._role(me)
             if sid == "read" and self._scope(me) is None:      # a POST: a whole link can carry a token, and addresses are logged
-                return self.lookup_page(me, now, self._json(8192).get("d"))
+                j = self._json(8192)
+                return self.lookup_page(me, now, j.get("d"), j.get("scope", "site"))
             if self._scope(me) is not None or (sid != "own" and role != "admin"):
                 return self._send(403, {"error": "for administrators" if sid != "own" else "not for this account"})
             if sid != "own" and sid not in lookup.SERVICES:
@@ -1769,16 +1779,22 @@ def make_handler(hive):
             if not hive.desk.enabled:
                 return self._send(409, {"error": "off: LINKCHECK=1 in hive.conf lets the Hive ask the internet"})
             try:
-                t = lookup.target(self._json(8192).get("d"))
+                j = self._json(8192)
+                t = lookup.target(j.get("d"), j.get("scope", "site"))
                 if sid != "own" and t["kind"] not in lookup.SERVICES[sid]["kinds"]:
                     raise lookup.Refused("%s does not know this kind of address" % lookup.SERVICES[sid]["name"])
                 body = hive.desk.own(t) if sid == "own" else hive.desk.query(sid, t, now)
             except lookup.Refused as e:
                 return self._send(409, {"error": str(e)})
-            self._keep(t["host"], sid, me, t["url"], body)
+            # Kept: the site, and how much was asked about. Never a path (2.16). What we
+            # found on one page (its title can name a person) is shown and not kept.
+            body["scope"] = t["scope"]
+            if sid != "own" or t["scope"] == "site":
+                self._keep(t["host"], sid, me, t["site"], body)
             if sid != "own":        # what left this server, and by whom
-                hive.store.audit(me, "lookup", "%s: %s" % (lookup.SERVICES[sid]["name"], t["url"][:300]), ip)
-            return self._send(200, {"at": int(now), "by": me, "url": t["url"], "body": body, "services": hive.desk.states(now)})
+                much = {"site": "", "page": ", one page of it", "whole": ", one page of it with its whole path"}[t["scope"]]
+                hive.store.audit(me, "lookup", "%s: %s%s" % (lookup.SERVICES[sid]["name"], t["site"][:300], much), ip)
+            return self._send(200, {"at": int(now), "by": me, "url": t["site"], "body": body, "services": hive.desk.states(now)})
 
         def _keep(self, host, sid, me, url, body):
             with hive.store.lock, hive.store.conn() as c:
@@ -1803,6 +1819,9 @@ def make_handler(hive):
                         done = {"bad": False, "line": "urlscan.io answered something the Hive does not understand"}
                     if done is None:
                         return self._send(200, {"wait": True})
+                    done["scope"] = body.get("scope", "site")
+                    if done["scope"] != "site":
+                        done["facts"] = [f for f in done.get("facts", []) if f[0] != "Title"]
                     body = done
                     self._keep(row["host"], "urlscan", row["by"], row["url"], body)
             except lookup.Refused as e:

@@ -588,8 +588,15 @@ Prices and limits were read in December 2026. Theirs count.
 - **Counted before it is sent**, so a time-out can only make the count too high. If a service says "enough", the button closes too.
 - **Google** counts by the month in Pacific time and for the whole billing account. If something else of yours uses Web Risk there, the
   Hive cannot know: set a quota or a budget alert at Google as well.
-- **What is sent** is the address without what follows a `?` or `#`, and without a password. The page shows it before you press. Each
-  question is in the list of what happened, with who asked.
+- **What is sent is the site only** (2.16): `https://example.com/`. A path can hold a secret as well as what follows a `?`: the link to a
+  password reset, an invitation, a private file. The Hive's own look opens the site only, too, because opening such a link can use it up.
+- **More, if you choose it.** For a link with a path the page offers two steps, each with what it means beside it: the page up to the first part that
+  looks like a token, a number or a person, and the whole path as it is. A guess at what is private can be wrong, so read the address
+  that is shown. What follows a `?` or `#`, and a password, is never sent.
+- **A private scan at urlscan.io** is hidden from the public, not from urlscan.io. The same goes for every service here: whoever is asked learns what was asked.
+- **No path is kept**: not in the answers (90 days), not in the list of what happened, not in the address line. Those hold the site, who asked, whom,
+  and whether it was about one page. What the Hive finds on a single page is shown and not kept. 2.16 removes the paths that 2.13 to 2.15 kept; backups made
+  before it still have them.
 - **Keys** are in `/var/lib/wasp-hive/services.json`, readable by the Hive only, in its backup, and never shown again.
 
 ## Attacks and blocks (2.0)

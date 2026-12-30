@@ -515,13 +515,25 @@ class Http(unittest.TestCase):
             self.assertEqual(post("lookup/own", {"d": "x.example"}, ops)[0], 409, "off until LINKCHECK=1")
             self.hive.cfg["LINKCHECK"] = "1"
             st, j = post("lookup/read", {"d": "https://evil.example/a?token=SECRET"}, ops)
-            self.assertEqual((st, j["ours"][0]["node"], j["target"]["url"]), (200, "a1", "https://evil.example/a"))
+            self.assertEqual((st, j["ours"][0]["node"], j["target"]["url"]), (200, "a1", "https://evil.example/"))
             self.assertEqual(post("lookup/read", {"d": "10.1.1.1"}, ops)[0], 400)
             self.assertEqual(post("lookup/own", {"d": "evil.example"}, ops)[0], 200)
             self.assertEqual(post("lookup/webrisk", {"d": "evil.example"}, ops)[0], 409, "switched off")
             self.assertEqual(post("services/webrisk", {"on": True, "key": "k" * 20}, ops)[0], 403, "a fresh code for each change")
             desk.save("webrisk", {"on": True, "key": "k" * 20})
             self.assertEqual(post("lookup/webrisk", {"d": "evil.example"}, ops)[0], 200)
+            for much in ("site", "page", "whole"):
+                for s in ("own", "webrisk"):
+                    st, j = post("lookup/" + s, {"d": "https://evil.example/reset/SECRET", "scope": much}, ops)
+                    self.assertEqual((st, j["url"], j["body"]["scope"]), (200, "https://evil.example/", much))
+            self.assertEqual(sum("SECRET" in repr(a) for a in asked), 1, "sent once: when the whole path was chosen")
+            self.assertEqual(post("lookup/webrisk", {"d": "evil.example", "scope": "all"}, ops)[0], 409)
+            with self.hive.store.conn() as c:
+                kept = repr([tuple(r) for q in ("SELECT * FROM lookups", "SELECT * FROM audit WHERE action='lookup'") for r in c.execute(q)])
+                self.assertEqual(json.loads(c.execute("SELECT body FROM lookups WHERE service='own'").fetchone()[0])["scope"], "site")
+            self.assertNotIn("SECRET", kept)
+            self.assertNotIn("reset", kept)
+            self.assertIn("one page of it with its whole path", kept)
             self.assertEqual(post("lookup/abuseipdb", {"d": "evil.example"}, ops)[0], 409, "that one knows addresses only")
             self.assertEqual(post("lookup/__init__", {"d": "evil.example"}, ops)[0], 404)
             with self.hive.store.lock, self.hive.store.conn() as c:
@@ -531,7 +543,7 @@ class Http(unittest.TestCase):
             self.assertEqual(post("lookup/webrisk", {"d": "evil.example"}, ck)[0], 403, "a viewer spends nobody's quota")
             self.assertEqual(self.req("GET", "/api/v1/services", headers=ck)[0].status, 403)
             self.assertEqual(self.req("GET", "/api/v1/lookup/scan/0196d976-07f6-7aae-8a57-aa019145f31c", headers=ops)[0].status, 404, "only scans made here")
-            self.assertEqual(len(asked), 1)
+            self.assertEqual(len(asked), 4)
         finally:
             desk.ask, desk.own = keep
             self.hive.cfg["LINKCHECK"] = old
@@ -925,16 +937,63 @@ class Lookup(unittest.TestCase):
     def test_what_was_typed(self):
         t = hs.lookup.target
         x = t("hxxps://user:pw@Bad[.]example.com/reset?token=SECRET#frag")
-        self.assertEqual((x["host"], x["url"], x["dropped"]), ("bad.example.com", "https://bad.example.com/reset", True))
+        self.assertEqual((x["host"], x["url"], x["page"], x["dropped"]), ("bad.example.com", "https://bad.example.com/", "https://bad.example.com/reset", True))
         self.assertEqual(x["safe"], "hxxps://bad[.]example[.]com/reset")
-        self.assertEqual(t("https://eu.safelinks.protection.outlook.com/?url=https%3A%2F%2Fevil.example%2Fa%3Fid%3D1&data=x")["url"], "https://evil.example/a")
-        self.assertEqual(t("https://urldefense.com/v3/__https://evil.example/a*b__;Kw!!x!y$")["url"], "https://evil.example/a+b")
-        self.assertEqual(t("https://urldefense.proofpoint.com/v2/url?u=http-3A__www.example.org_x-2Dy&d=1")["url"], "http://www.example.org/x-y")
+        self.assertEqual(t("https://eu.safelinks.protection.outlook.com/?url=https%3A%2F%2Fevil.example%2Fa%3Fid%3D1&data=x")["page"], "https://evil.example/a")
+        self.assertEqual(t("https://urldefense.com/v3/__https://evil.example/a*b__;Kw!!x!y$")["whole"], "https://evil.example/a+b")
+        self.assertEqual(t("https://urldefense.proofpoint.com/v2/url?u=http-3A__www.example.org_x-2Dy&d=1")["page"], "http://www.example.org/x-y")
         self.assertEqual(t("someone@example.org")["host"], "example.org")
         self.assertEqual(t("8.8.8.8")["kind"], "ip")
         for bad in ("", "foo", "10.0.0.1", "http://127.0.0.1/", "http://[::1]/", "ftp://a.example/", "http://a b.example/", "javascript:alert(1)", "https://a.example:99999/"):
             with self.assertRaises(hs.lookup.Refused, msg=bad):
                 t(bad)
+
+    def test_a_path_can_hold_a_secret(self):
+        """2.16, from an outside review: the site is what is sent, unless somebody chose more."""
+        t = hs.lookup.target
+        for path, page in (("password-reset/SECRET-TOKEN-123", "password-reset/"), ("a/SECRET-TOKEN-123", "a/"), ("invite/swordfish", "invite/"),
+                           ("d/1aB2c3D4e5F6g7H8/edit", "d/"), ("x/0196d976-07f6-7aae-8a57-aa019145f31c/y", "x/"), ("mail/bob@firm.example", "mail/"),
+                           ("mail/bob%40firm.example", "mail/"), ("a/eyJhbGciOi.x.y", "a/"), ("p;jsessionid=9", ""), ("orders/20261234567", "orders/"),
+                           ("x/deadbeefcafe1234", "x/"), ("x/kjhgfdsaqwertyuiopmnbvcxzlk", "x/"), ("s/abc", "s/"),
+                           ("a%252Fb/c", "")):
+            x = t("https://e.example/" + path)
+            self.assertEqual((x["url"], x["page"], x["cut"]), ("https://e.example/", "https://e.example/" + page, True), path)
+            self.assertNotIn("SECRET", x["safe"])
+        for path in ("wp-content/plugins/contact-form-7/index.html", "2026/12/how-to-choose-a-new-roof-for-your-house", "en/About-Us", "wordpress72/", "page2"):
+            self.assertEqual(t("https://e.example/" + path)["page"], "https://e.example/" + path)
+        x = "https://e.example/password-reset/SECRET-TOKEN-123?q=1#f"
+        self.assertEqual(t(x, "page")["url"], "https://e.example/password-reset/")
+        self.assertEqual(t(x, "whole")["url"], "https://e.example/password-reset/SECRET-TOKEN-123")
+        for bad in ("all", None, ["whole"], ""):
+            with self.assertRaises(hs.lookup.Refused):
+                t(x, bad)
+        now = time.time()
+        for s in hs.lookup.SERVICES:
+            self.on(s)
+            try:
+                self.desk.query(s, t(x), now)
+            except hs.lookup.Refused:
+                pass
+        self.assertGreaterEqual(len(self.sent), 5)
+        self.assertNotIn("SECRET", repr(self.sent))
+        self.assertNotIn("password-reset", repr(self.sent))
+        # Where a page led, as it is kept.
+        self.assertEqual(self.desk._short("https://u:p@e.example:8443/reset/SECRET?x"), "https://e.example:8443/reset/")
+        self.assertEqual(self.desk._site("https://[2001:db8::1]/a"), "https://[2001:db8::1]/")
+        self.assertEqual((self.desk._short("nonsense"), self.desk._short(None)), ("", ""))
+
+    def test_paths_kept_by_earlier_versions_go(self):
+        with self.store.conn() as c:
+            for h, u in (("a.example", "https://a.example/"), ("b.example", "https://b.example/reset/SECRET"), ("c.example", "https://c.example/SECRET/")):
+                c.execute("INSERT INTO lookups VALUES (?,'own',1,'me',?,'{}')", (h, u))
+        self.store.audit("me", "lookup", "urlscan.io: https://b.example/reset/SECRET x")
+        self.store.audit("me", "login", "https://b.example/stays")
+        for _ in range(2):
+            with hs.Store(self.d + "/hive.db").conn() as c:
+                self.assertEqual([r["host"] for r in c.execute("SELECT host FROM lookups")], ["a.example"])
+                self.assertEqual([r["detail"] for r in c.execute("SELECT detail FROM audit ORDER BY rowid")], ["urlscan.io: https://b.example/", "https://b.example/stays"])
+        with open(self.d + "/hive.db", "rb") as fh:
+            self.assertNotIn(b"SECRET", fh.read())
 
     def test_free_is_the_limit_until_somebody_pays(self):
         now, t = time.time(), hs.lookup.target("https://a.example/x?token=SECRET")

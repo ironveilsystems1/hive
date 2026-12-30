@@ -3,6 +3,25 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.16 — A path can hold a secret
+
+Found by an outside review of 2.14.
+
+- **Look up sends the site only.** Until now it cut off what follows a `?`, but kept the path, and the link to a password reset or a private file has its
+  secret there. Google Web Risk and urlscan.io were told all of it. Now they get `https://example.com/`.
+- The Hive's own look opens the site only as well: opening a one-time link can use it up.
+- **More of a link is a choice, with a warning first**: the page up to the first part that looks like a token, a number or a person, or the whole path.
+- **No path is kept**, in no answer, not in the list of what happened, not in the browser's address line. What earlier versions kept is removed at the first start.
+- It says plainly that a private scan at urlscan.io is hidden from the public, not from urlscan.io.
+- "Copy for a mail" leaves out what looks private.
+
+## 2.15 — The file that stayed behind
+
+- **Fixed: 2.13 and 2.14 did not start after an install or an upgrade.** The installer copied its modules by name and
+  `lookup.py`, new in 2.13, was not on the list. It copies every module now. No data was touched: installing 2.15 over it is enough.
+- The tests ran the server from the source folder, where nothing is missing. One now runs the installer's own copy step and
+  loads the server from the result.
+
 ## 2.14 — A bad certificate is an answer
 
 Found by an outside review of 2.12.

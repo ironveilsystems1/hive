@@ -100,6 +100,19 @@ if [ -n "$BBX" ] && command -v minisign >/dev/null; then
   echo changed > "$T/v/hive/hive_server.py"; _o=$(_vf) && _f "a changed file was installed" "$_o" || _p "...and one with a changed file is refused"
 else echo "  [SKIP] BusyBox or minisign is not here"; fi
 
+# ── the files it installs are enough to start (2.15) ──
+# 2.13 and 2.14 left lookup.py out: every test ran the server from hive/, where
+# it is. This runs the installer's own copy lines, then loads the server from
+# where they put it, and from nowhere else.
+mkdir -p "$T/opt/static"
+{ echo "HERE='$REPO/hive'; OPT='$T/opt'"; grep -E '^install -m 0644 "\$HERE' "$REPO/hive/install-hive.sh"; } > "$T/copy.sh"
+if sh "$T/copy.sh" && _o=$(cd / && python3 -B -c "import sys; sys.path.insert(0, '$T/opt'); import hive_server, hive_admin; print(hive_server.__file__)" 2>&1) \
+   && [ "$_o" = "$T/opt/hive_server.py" ]; then
+  _p "what install-hive.sh copies is enough for the service to start"
+else _f "the installed files do not start" "$_o"; fi
+[ "$(cd "$REPO/hive/static" && ls | wc -l)" = "$(ls "$T/opt/static" | wc -l)" ] \
+  && _p "every page file is copied" || _f "static files left out" ""
+
 # ── lib/07 notes ──
 _n=$(bash -c 'WASP_ROLE=hive HN=wasp-hive HIVE_NAME=hive.mgmt.lan ADMIN_USER=hiveadmin VM_IP=192.0.2.7 ALPINE_VER=3.22 WASP_VERSION=10.13
               eval "$(sed -n "/^_wasp_hive_notes() {/,/^}/p; /^_wasp_vm_notes() {/,/^}/p" "$1/lib/07-vm-create-and-start.sh")"; _wasp_vm_notes' _ "$REPO" 2>&1)

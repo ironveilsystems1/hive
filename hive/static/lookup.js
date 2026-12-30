@@ -10,12 +10,13 @@ window.HIVE_LOOKUP = function (k) {
   function up(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
   // ── The page ───────────────────────────────────────────────────────────────
-  function page(text) {
+  function page(text, scope) {
     var mine = ++turn;
-    (text ? api("/api/v1/lookup/read", { method: "POST", body: { d: text } }) : api("/api/v1/lookup")).then(function (d) {
+    scope = scope || "site";
+    (text ? api("/api/v1/lookup/read", { method: "POST", body: { d: text, scope: scope } }) : api("/api/v1/lookup")).then(function (d) {
       if (mine !== turn) return;
-      // The address line, and so the browser's history, keeps the cut version.
-      if (d.target) { text = d.target.link ? d.target.url : d.target.host; history.replaceState(null, "", "#/lookup/" + encodeURIComponent(text)); }
+      // The address line, and so the browser's history, gets the name only (2.16).
+      if (d.target) { history.replaceState(null, "", "#/lookup/" + encodeURIComponent(d.target.host)); if (!d.target.link) text = d.target.host; }
       draw(d, text, "");
     }).catch(function (e) {
       if (mine !== turn || e.message === "login") return;
@@ -40,19 +41,36 @@ window.HIVE_LOOKUP = function (k) {
     var copy = h("button", { type: "button", class: "btn ghost", text: "Copy for a mail", title: "Written so that nobody can click it", onclick: function () { if (navigator.clipboard) navigator.clipboard.writeText(t.safe).then(function () { copy.textContent = "Copied"; }); } });
     function askOwn() {
       k.clear(own); own.appendChild(k.panel("What the Hive finds by itself", "gap", h("p", { class: "loading", text: "Looking: the page, the registry, DNS, the list of phishing sites…" })));
-      api("/api/v1/lookup/own", { method: "POST", body: { d: text } }).then(function (r) { if (mine === turn) showOwn(r); }).catch(function (e) {
+      api("/api/v1/lookup/own", { method: "POST", body: { d: text, scope: t.scope } }).then(function (r) { if (mine === turn) showOwn(r); }).catch(function (e) {
         if (mine !== turn || e.message === "login") return;
         k.clear(own); own.appendChild(k.panel("What the Hive finds by itself", "gap", h("div", null, h("p", { class: "error", text: up(e.message) + "." }), h("button", { type: "button", class: "btn ghost", text: "Try again", onclick: askOwn }))));
       });
     }
     function showOwn(r) { k.clear(own); own.appendChild(ownPanel(t, r, d.list, askOwn)); }
     function drawOthers() { k.clear(others); d.services.forEach(function (s) { if (s.kinds.indexOf(t.kind) >= 0) others.appendChild(service(s)); }); }
+    // 2.16: the site, unless somebody chooses more and has read what that means.
+    function howMuch() {
+      var go = h("button", { type: "button", class: "btn", hidden: true }), warn = h("p", { class: "meh", role: "status" });
+      var W = { page: "The Hive opens this page, and whoever you ask is told its address. Parts that look like a token, a number or a person are left out, but nobody can know them all: read it first.",
+        whole: "Whoever has the link to a password reset, an invitation or a private file can use it. The Hive opens it, which can already use it up, and whoever you ask gets all of it. A private scan at urlscan.io is hidden from the public, not from urlscan.io." };
+      function one(v, label, url) {
+        var r = h("input", { type: "radio", name: "much", value: v, checked: t.scope === v });
+        r.addEventListener("change", function () {
+          if (v === "site") return page(text, "site");
+          warn.textContent = W[v]; go.hidden = false; go.textContent = v === "page" ? "Look at this page" : "I know. Use the whole path"; go.onclick = function () { page(text, v); };
+        });
+        return h("label", { class: "tick" }, r, " " + label + " ", h("span", { class: "mono", text: url }));
+      }
+      return h("fieldset", { class: "picks much" }, h("legend", { text: "How much of the link" }), one("site", "Only the site:", t.site),
+        t.page !== t.site ? one("page", t.cut ? "The page, without what looks private:" : "The page:", t.page + (t.cut ? "\u2026" : "")) : null,
+        t.cut ? one("whole", "The whole path, as it is:", t.whole) : null, warn, go);
+    }
     function service(s) {
       var f = d.found[s.id], b = h("button", { type: "button", class: "btn ghost", text: f ? "Ask again" : "Ask", disabled: !s.open || !d.admin });
       var msg = h("p", { class: "error", role: "status" });
       b.addEventListener("click", function () {
         b.disabled = true; msg.textContent = ""; b.textContent = "Asking…";
-        api("/api/v1/lookup/" + s.id, { method: "POST", body: { d: text } }).then(function (r) {
+        api("/api/v1/lookup/" + s.id, { method: "POST", body: { d: text, scope: t.scope } }).then(function (r) {
           if (mine !== turn) return;
           d.found[s.id] = r; d.services = r.services; drawOthers();
         }).catch(function (e) { if (mine !== turn || e.message === "login") return; msg.textContent = up(e.message) + "."; b.textContent = "Ask"; b.disabled = false; refresh(); });
@@ -72,7 +90,7 @@ window.HIVE_LOOKUP = function (k) {
       var b = f.body, out = [h("p", { class: b.bad ? "bad verdict" : "verdict" }, b.bad ? "✗ " : "", b.line)];
       if (b.facts && b.facts.length) out.push(kv(b.facts));
       if (b.shot) { var i = h("img", { class: "shot", alt: "Picture of the page, taken by urlscan.io", loading: "lazy", src: "/api/v1/lookup/shot/" + b.uuid }); i.addEventListener("error", function () { i.remove(); }); out.push(i); }
-      out.push(h("p", { class: "note", text: "Asked " + ago(f.at) + " by " + f.by + (f.url !== t.url ? ", about " + f.url : "") }));
+      out.push(h("p", { class: "note", text: "Asked " + ago(f.at) + " by " + f.by + (b.scope && b.scope !== "site" ? ", about one page of it" : ", about the site") + "." }));
       if (b.wait) wait(b.uuid, 0);
       return h("div", null, out);
     }
@@ -89,11 +107,12 @@ window.HIVE_LOOKUP = function (k) {
     k.show(top.concat([
       h("section", { class: "panel" }, h("div", { class: "page-head" }, h("h1", { class: "mono host", text: t.host }), copy),
         t.undone.length ? h("p", { class: "note", text: "Taken out of: " + t.undone.join(", ") + "." }) : null,
+        t.link ? howMuch() : null,
         h("p", { class: "note" }, "What is looked at, and all that is sent to anybody: ", h("span", { class: "mono", text: t.url }), t.dropped ? ". The part after the ? or #, and any password, was cut off: it can be somebody's private token." : ""),
         ours(d)), own,
       h("h2", { class: "sub gap", text: "Ask somebody else" }), others]));
     drawOthers();
-    if (d.found.own && Date.now() / 1000 - d.found.own.at < 6 * 3600 && d.found.own.url === t.url) showOwn(d.found.own); else askOwn();
+    if (d.found.own && Date.now() / 1000 - d.found.own.at < 6 * 3600 && t.scope === "site" && d.found.own.url === t.url) showOwn(d.found.own); else askOwn();
   }
   function ours(d) {
     if (d.attacks) return h("p", { class: "bad" }, "It attacked your sites " + n(d.attacks.n) + " times, last " + ago(d.attacks.last) + ": " + d.attacks.what.map(k.short).join(", ") + (d.attacks.sites.length ? ". On " + d.attacks.sites.join(", ") : "") + ".");
@@ -152,7 +171,7 @@ window.HIVE_LOOKUP = function (k) {
       }
       k.show([k.tabs("settings"), h("div", { class: "page-head" }, h("h1", { text: "Outside services" }), h("label", { class: "code-l inline" }, "Your authenticator code, for each change", code)), msg,
         d.enabled ? null : h("p", { class: "meh", text: "The Hive may not ask the internet yet: LINKCHECK=1 in hive.conf." }),
-        h("p", { class: "note", text: "None is needed: Look up works without them. They are asked only when an administrator presses the button, and are told the address without anything after the ?. A key is stored on this server only, and never shown again." }),
+        h("p", { class: "note", text: "None is needed: Look up works without them. They are asked only when an administrator presses the button, and are told the site only, unless you choose more of a link. A key is stored on this server only, and never shown again." }),
         h("div", { class: "svcs" }, d.services.map(card))]);
     }).catch(k.fail);
   }

@@ -395,6 +395,7 @@ td > details.off { margin: 0; padding: 0; border: 0; } .dense td.muted.opt { whi
 .svcs{grid-template-columns:repeat(auto-fill,minmax(min(100%,27rem),1fr))}
 .looker.off{border-style:dashed}
 .looker .page-head,.svc .page-head{margin-bottom:.4rem}
+.much{max-height:none;margin:.6rem 0}.much .mono{overflow-wrap:anywhere}.much input{margin-left:0}
 .verdict{font-weight:600;font-size:1.05rem}
 .own-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr));gap:0 2rem;overflow-wrap:anywhere}
 .shot{display:block;width:100%;height:auto;margin:.6rem 0;border:1px solid var(--border);border-radius:4px}

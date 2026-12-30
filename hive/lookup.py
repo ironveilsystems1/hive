@@ -7,8 +7,11 @@ button, and stop at the free amount unless an administrator has said "go on, it
 costs". Each question is counted before it is sent, so a crash or a time-out
 can only make the count too high.
 
-What leaves this server is the address without everything after "?" and "#",
-and without a name or password in it: that is where people's tokens are.
+What leaves this server is the site only: https://example.com/. Not what follows
+"?" and "#", no name or password, and (2.16) no path: a link to reset a password
+or to a private file has its secret there. Somebody who needs more can choose the
+page without what looks private, or the whole path, after a warning. No path is
+ever kept, whatever was chosen.
 """
 import base64
 import calendar
@@ -43,7 +46,7 @@ SERVICES = {
                 "account with a card before it gives a key."},
     "urlscan": {
         "name": "urlscan.io", "kinds": ("domain", "ip"), "period": "day", "free": 50, "price": 0,
-        "says": "Opens the page in a browser of theirs: a picture, where it leads, who hosts it. Always a private scan.",
+        "says": "Opens the page in a browser of theirs: a picture, where it leads, who hosts it. The scan is private: hidden from the public, not from them.",
         "key_at": "https://urlscan.io/user/signup", "prices": "https://urlscan.io/pricing",
         "note": "Free: 50 private scans a day. There is no bill beyond them: urlscan.io refuses until the next day."},
     "abusech": {
@@ -136,9 +139,48 @@ def _proofpoint3(link, enc):
     return re.sub(r"\*(?:\*([A-Za-z0-9_-]))?", back, link)
 
 
-def target(text):
-    """What to look into: {kind, host, domain, url (what may be sent), typed, undone,
-    dropped (something was cut off), safe (to paste into a mail)}."""
+# ── What in a path can be somebody's secret (2.16) ───────────────────────────
+SCOPES = ("site", "page", "whole")
+BEFORE_SECRET = re.compile(r"reset|passw|token|invit|verif|confirm|activat|subscri|opt-?out|magic|shar(?:e|ing)|secret|sess|auth|recover|"
+                           r"one-?time|otp|download|preference|sign-?(?:in|up)|log-?in|key|^(?:s|d|i|r|t|u|dl|file|files|doc|document|account|user|order|invoice)$", re.I)
+
+
+def private(seg, prev=""):
+    """Could this part of a path be a token, a document's number or a person? When in
+    doubt, yes: the person who asks can still choose the whole path."""
+    seg = urllib.parse.unquote(seg)
+    if not seg:
+        return False
+    if (prev and BEFORE_SECRET.search(prev)) or re.search(r"[@;=:%/\\]|\d{7}", seg) or seg.startswith("eyJ"):
+        return True
+    if re.search(r"token|secret|passw", seg, re.I) and re.search(r"\d", seg):
+        return True
+    for w in re.split(r"[^A-Za-z0-9]+", seg):
+        low, upp, num = (re.search(x, w) for x in ("[a-z]", "[A-Z]", "[0-9]"))
+        if len(w) >= 6 and low and upp and num:
+            return True
+        if len(w) >= 8 and num and (low or upp) and not re.fullmatch(r"[a-z]+(?:\d{1,2}|(?:19|20)\d\d)|\d{1,2}[a-z]+", w):
+            return True
+        if len(w) >= 25 or (len(w) >= 16 and len(re.findall(r"[a-z][A-Z]", w)) >= 4):
+            return True
+    return False
+
+
+def public_path(path):
+    """The path up to the first part that looks private -> (path, whether it was cut)."""
+    parts = path.split("/")
+    for i, s in enumerate(parts):
+        if private(s, urllib.parse.unquote(parts[i - 1]) if i else ""):
+            return "/".join(parts[:i]) + "/", True
+    return path, False
+
+
+def target(text, scope="site"):
+    """What to look into: {kind, host, domain, undone, dropped (something was cut off),
+    site / page / whole (the three things that can be sent), cut (page is not all of
+    whole), scope, url (the chosen one of the three), safe (to paste into a mail)}."""
+    if scope not in SCOPES:
+        raise Refused("choose the site, the page or the whole path")
     s, did = unwrap(str(text or "")[:4000])
     if not s:
         raise Refused("type a domain, an IP address or a link")
@@ -178,11 +220,13 @@ def target(text):
         kind = "domain"
     net = ("[%s]" % host if ":" in host else host) + (":%d" % port if port and port not in (80, 443) else "")
     path = urllib.parse.quote(urllib.parse.unquote(u.path or "/"), safe="/:@!$&'()*+,;=~-._")[:1500]
-    url = "%s://%s%s" % (u.scheme, net, path)
-    return {"kind": kind, "host": host, "domain": linkcheck.registrable(host) if kind == "domain" else "",
-            "url": url, "link": given and path != "/", "undone": did,
-            "dropped": bool(u.query or u.fragment or u.username or u.password),
-            "safe": url.replace("http", "hxxp", 1).replace(host, host.replace(".", "[.]").replace(":", "[:]"), 1)}
+    root = "%s://%s" % (u.scheme, net)
+    short, cut = public_path(path)
+    is_ = {"site": root + "/", "page": root + short, "whole": root + path}
+    return dict(is_, kind=kind, host=host, domain=linkcheck.registrable(host) if kind == "domain" else "",
+                scope=scope, url=is_[scope], link=given and path != "/", cut=cut, undone=did,
+                dropped=bool(u.query or u.fragment or u.username or u.password),
+                safe=(is_["page"] + ("..." if cut else "")).replace("http", "hxxp", 1).replace(host, host.replace(".", "[.]").replace(":", "[:]"), 1))
 
 
 # ── How many are left ────────────────────────────────────────────────────────
@@ -398,15 +442,15 @@ class Desk:
             listed = self.phish_match({t["host"]}) if os.path.exists(self.phish_file) else None
             if listed:
                 lvl, why = "bad", why + ["on the list of phishing sites that are up now (Phishing.Database)"]
-            dom = t["domain"]
+            dom, short = t["domain"], (self._short if t["scope"] == "site" else self._site)
             ips = self._doh(t["host"], "A") + self._doh(t["host"], "AAAA")[:1]
             txt = self._doh(dom, "TXT")
             return {"at": now, "level": lvl, "why": why, "age_days": age, "registered_at": r.get("registered_at", 0),
                     "expires_at": r.get("expires_at", 0), "registrar": r.get("registrar", ""), "rdap": r.get("rdap"),
                     "status": r.get("rdap_status", []), "nameservers": r.get("nameservers", []), "family": r.get("family"),
-                    "dns": r.get("dns"), "final_url": self._short(r.get("final_url", "")), "http": r.get("status", 0),
-                    "title": r.get("title", ""), "redirects": [self._short(x) for x in r.get("redirects", [])], "error": r.get("error", ""),
-                    "tls_error": r.get("tls_error", ""), "unverified": dict(r["unverified"], final_url=self._short(r["unverified"]["final_url"])) if r.get("unverified") else None,
+                    "dns": r.get("dns"), "final_url": short(r.get("final_url", "")), "http": r.get("status", 0),
+                    "title": r.get("title", ""), "redirects": [short(x) for x in r.get("redirects", [])], "error": r.get("error", ""),
+                    "tls_error": r.get("tls_error", ""), "unverified": dict(r["unverified"], final_url=short(r["unverified"]["final_url"])) if r.get("unverified") else None,
                     "mx": self._doh(dom, "MX"), "spf": [x for x in txt if x.lower().startswith("v=spf1")][:2],
                     "dmarc": [x for x in self._doh("_dmarc." + dom, "TXT") if x.lower().startswith("v=dmarc1")][:2],
                     "network": [self.network(i) for i in ips[:3] if _is_ip(i)], "phish_list": None if listed is None else bool(listed)}
@@ -414,8 +458,20 @@ class Desk:
             self.one.release()
 
     @staticmethod
-    def _short(u):
-        return str(u or "").split("?")[0].split("#")[0][:300]
+    def _site(u):
+        """https://example.com/ of any address; nothing if it is none."""
+        try:
+            p = urllib.parse.urlsplit(str(u or ""))
+            h, port = p.hostname or "", p.port
+        except ValueError:
+            return ""
+        return "%s://%s%s/" % (p.scheme, "[%s]" % h if ":" in h else h, ":%d" % port if port else "") if h else ""
+
+    @classmethod
+    def _short(cls, u):
+        """The same with its path, up to the first part that looks private."""
+        root = cls._site(u)
+        return (root[:-1] + (public_path(urllib.parse.urlsplit(str(u)).path or "/")[0]))[:300] if root else ""
 
     # ── The list of phishing sites: fetched whole, searched here ──────────
     def phish_fetch(self):
@@ -512,7 +568,7 @@ class Desk:
         bad = v.get("malicious") is True
         return {"bad": bad, "uuid": uid, "shot": True,
                 "line": "Called malicious by urlscan.io" + (", dressed up as " + ", ".join(brands) if brands else "") if bad else "Nothing malicious seen by urlscan.io",
-                "facts": [["Ended at", self._short(g(d, "page", "url"))], ["Title", s(g(d, "page", "title"))],
+                "facts": [["Ended at", self._site(g(d, "page", "url"))], ["Title", s(g(d, "page", "title"))],
                           ["Server", " ".join(x for x in (s(g(d, "page", "ip"), 45), s(g(d, "page", "asnname"), 80), s(g(d, "page", "country"), 3)) if x)],
                           ["It talked to", "%s addresses in %s countries" % (s(len(g(d, "lists", "ips") or []), 6), s(len(g(d, "lists", "countries") or []), 6))]]}
 

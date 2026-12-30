@@ -105,7 +105,9 @@ fi
 getent group hive >/dev/null 2>&1 || addgroup -S hive
 getent passwd hive >/dev/null 2>&1 || adduser -S -D -H -h "$DATA" -s /sbin/nologin -G hive hive
 install -d -m 0755 "$OPT" "$OPT/static"
-install -m 0644 "$HERE/hive_server.py" "$HERE/hive_admin.py" "$HERE/linkcheck.py" "$HERE/library.py" "$HERE/compliance.json" "$OPT/"
+# Every module, not a list of names: 2.13 added lookup.py, the list did not have
+# it, and the service of 2.13 and 2.14 could not start (2.15).
+install -m 0644 "$HERE"/*.py "$HERE/compliance.json" "$OPT/"
 install -m 0644 "$HERE"/static/* "$OPT/static/"
 install -d -m 0750 -o root -g hive "$ETC"
 install -d -m 0700 -o hive -g hive "$DATA"
