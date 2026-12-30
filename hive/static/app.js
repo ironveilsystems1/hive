@@ -81,8 +81,12 @@
   function scoreClass(n) { return n === null || n === undefined ? "" : n >= 85 ? "hi" : n >= 60 ? "mid" : "lo"; }
 
   // ── API ──────────────────────────────────────────────────────────────────
+  // A page that was left does not draw over the one that is open now: its answer
+  // comes too late and goes nowhere.
+  var visit = 0;
   function api(path, opts) {
     opts = opts || {};
+    var mine = visit, gone = function () { return !opts.method && mine !== visit; }, never = function () { return new Promise(function () {}); };
     return fetch(path, {
       method: opts.method || "GET",
       credentials: "same-origin",
@@ -91,6 +95,7 @@
     }).then(function (r) {
       if (r.status === 401 && path !== "/api/v1/login" && path.indexOf("/api/v1/setup/") !== 0) { loginView(); throw new Error("login"); }
       return r.json().catch(function () { return {}; }).then(function (j) {
+        if (gone()) return never();
         if (!r.ok) { var e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
         return j;
       });
@@ -106,8 +111,8 @@
     document.getElementById("nav").hidden = !on;
     document.getElementById("topright").hidden = !on;
     if (!on) return;
-    var route = (/^#\/(compliance|attacks|flaws|outside|wazuh|library|users|report)/.exec(location.hash) || [0, "fleet"])[1];
-    document.querySelectorAll("#nav a").forEach(function (a) { a.classList.toggle("on", a.getAttribute("data-nav") === route); });
+    var route = (/^#\/(compliance|attacks|flaws|outside|wazuh|library|users|settings|lookup|report)/.exec(location.hash) || [0, "fleet"])[1];
+    document.querySelectorAll("#nav a").forEach(function (a) { a.classList.toggle("on", a.getAttribute("data-nav") === (route === "settings" ? "users" : route)); });
     stamp();
     if (data && data.wazuh) {
       var w = data.wazuh, chip = document.getElementById("wazuh-chip");
@@ -137,7 +142,7 @@
     document.getElementById("who").textContent = me.user;
     document.getElementById("nav-users").hidden = me.role !== "admin";
     // A client's account sees its own sites; what is ours to run is not in its menu (2.11).
-    ["wazuh", "library"].forEach(function (x) { document.querySelector('#nav a[data-nav="' + x + '"]').hidden = me.role === "client"; });
+    ["wazuh", "library", "lookup"].forEach(function (x) { document.querySelector('#nav a[data-nav="' + x + '"]').hidden = me.role === "client"; });
     document.getElementById("wazuh-chip").hidden = me.role === "client";
   }
   function loginView() {
@@ -182,7 +187,7 @@
       var tilesEl = h("div"), mapEl = h("div"), named = clients.filter(Boolean).length;
       // Tiles are for a few sites. Many open as a list of clients, trouble first (2.10).
       var view = state.view || (nodes.length > BIG ? (named > 1 ? "clients" : "list") : "tiles");
-      var search = h("input", { type: "search", placeholder: "Filter by node, domain or client", value: state.q, "aria-label": "Filter nodes" });
+      var search = h("input", { type: "search", placeholder: "Filter by name, domain or client", value: state.q, "aria-label": "Filter nodes" });
       var clientSel = h("select", { "aria-label": "Client" }, h("option", { value: "", text: "All clients" }),
         clients.filter(Boolean).map(function (c) { return h("option", { value: c, text: c, selected: c === state.client }); }));
       var seg = h("div", { class: "seg", role: "group", "aria-label": "Show" });
@@ -212,10 +217,10 @@
           if (state.client && (n.client || "") !== state.client) return false;
           if (state.filter === "attention" && n.state === "ok") return false;
           if (state.filter === "ok" && n.state !== "ok") return false;
-          if (q && (n.node + " " + (n.client || "") + " " + (n.domain || "")).toLowerCase().indexOf(q) < 0) return false;
+          if (q && (n.node + " " + (n.label || "") + " " + (n.client || "") + " " + (n.domain || "")).toLowerCase().indexOf(q) < 0) return false;
           return true;
         });
-        shown.sort(function (a, b) { return (RANK[a.state] - RANK[b.state]) || a.node.localeCompare(b.node); });
+        shown.sort(function (a, b) { return (RANK[a.state] - RANK[b.state]) || (a.label || a.node).localeCompare(b.label || b.node); });
         tilesEl.className = view === "tiles" ? "tiles" : "";
         if (nodes.length > 12 && shown.length) add(mapEl, comb(shown, named > 1));
         if (!shown.length) add(tilesEl, h("p", { class: "empty", text: nodes.length ? "No node matches." : "No nodes enrolled yet. On this VM: hive-admin enroll <node>" }));
@@ -241,7 +246,7 @@
   // ── Many sites (2.10) ─────────────────────────────────────────────────────
   var RANK = { critical: 0, warning: 1, stale: 2, never: 3, ok: 4 };
   var MARK = { critical: "✕", warning: "!", stale: "…", never: "–", ok: "" };
-  function name(n) { return n.domain || n.node; }
+  function name(n) { return n.label || n.domain || n.node; }
   function to(n) { return "#/node/" + encodeURIComponent(n.node); }
   /** Why a site is not healthy, the worst first. */
   function why(n) {
@@ -303,7 +308,7 @@
     return grid([["Site"], withClient ? ["Client", "opt"] : null, ["State"], ["Why"], ["Flaws C / H", "opt"], ["Bans", "opt"], ["Lowest score", "opt"], ["WASP", "opt"], ["Report", "opt"]].filter(Boolean), l.map(function (n) {
       var r = why(n);
       return h("tr", { class: "go", onclick: function (e) { if (!e.target.closest("a")) location.hash = to(n); } },
-        h("td", null, h("a", { href: to(n) }, h("b", { text: name(n) })), n.domain && n.domain !== n.node ? h("div", { class: "note", text: n.node }) : null),
+        h("td", null, h("a", { href: to(n) }, h("b", { text: name(n) })), name(n) !== n.node ? h("div", { class: "note", text: n.label && n.domain ? n.domain + ", " + n.node : n.node }) : null),
         withClient ? h("td", { class: "opt", text: n.client || "–" }) : null,
         h("td", null, pill(n.state, stateLabel(n.state))),
         h("td", { class: r.length ? "" : "muted", text: r.length ? r.join(", ") : "–" }),
@@ -334,13 +339,13 @@
 
   function tile(n, now) {
     var go = function () { location.hash = "#/node/" + encodeURIComponent(n.node); };
-    var t = h("div", { class: "tile " + n.state, tabindex: "0", role: "link", "aria-label": n.node + ", " + stateLabel(n.state),
+    var t = h("div", { class: "tile " + n.state, tabindex: "0", role: "link", "aria-label": (n.label || n.node) + ", " + stateLabel(n.state),
       onclick: go, onkeydown: function (e) { if (e.key === "Enter") go(); } });
     add(t, h("div", { class: "tile-head" },
-      h("div", { class: "tile-name", title: n.node, text: n.node }),
+      h("div", { class: "tile-name", title: n.label ? n.label + " (" + n.node + ")" : n.node, text: n.label || n.node }),
       pill(n.state, stateLabel(n.state))));
     add(t, h("div", { class: "tile-sub muted" },
-      (n.client ? n.client + " · " : "") + (n.state === "never" ? "never reported" :
+      (n.label ? n.node + " · " : "") + (n.client && n.client !== n.label ? n.client + " · " : "") + (n.state === "never" ? "never reported" :
         "WASP " + (n.release || "?") + " · WP " + ((n.versions && n.versions.wordpress) || "?") + " · " + ago(now - (n.age_minutes || 0) * 60, now))));
     if (n.state === "never") return t;
     var v = n.vulns || {}, m = n.malware || {}, cs = n.crowdsec || {};
@@ -378,18 +383,38 @@
   }
 
   // ── Node ─────────────────────────────────────────────────────────────────
+  /** Its name, and for an administrator the way to change it (2.14). */
+  function nodeHead(d) {
+    var st = d.summary ? d.summary.state : "never", box = h("div", { class: "node-head" });
+    function plain() {
+      clear(box); add(box, [h("h1", { text: d.label || d.node }), pill(st, stateLabel(st)), me.role === "admin" ? h("button", { type: "button", class: "btn ghost small", text: "Rename", onclick: edit }) : null]);
+    }
+    function edit() {
+      if (timer) clearTimeout(timer);      // the page does not refresh under your fingers
+      var i = h("input", { type: "text", maxlength: "60", value: d.label || "", placeholder: d.node, "aria-label": "Name shown for " + d.node }), err = h("p", { class: "error", role: "alert" });
+      function save(v) { api("/api/v1/node-name", { method: "POST", body: { node: d.node, label: v } }).then(function () { nodeView(d.node); }).catch(function (e) { err.textContent = e.message.charAt(0).toUpperCase() + e.message.slice(1) + "."; }); }
+      clear(box);
+      add(box, h("form", { class: "toolbar rename", onsubmit: function (e) { e.preventDefault(); save(i.value); } }, i, h("button", { class: "btn", type: "submit", text: "Save" }),
+        d.label ? h("button", { class: "btn ghost", type: "button", text: "Back to " + d.node, onclick: function () { save(""); } }) : null,
+        h("button", { class: "btn ghost", type: "button", text: "Cancel", onclick: function () { nodeView(d.node); } }), err,
+        h("p", { class: "note", text: "Only what is shown here changes, for everybody who sees this site, its client too. The VM stays " + d.node + "." })));
+      i.focus(); i.select();
+    }
+    plain();
+    return box;
+  }
   function nodeView(name) {
     api("/api/v1/node/" + encodeURIComponent(name) + (state.days === "365" ? "?days=365" : "")).then(function (d) {
       chrome(true, { wazuh: d.wazuh_status });
       var head = [h("a", { class: "back", href: "#/", text: "← Fleet" }),
-        h("div", { class: "node-head" }, h("h1", { text: d.node }), pill(d.summary ? d.summary.state : "never", stateLabel(d.summary ? d.summary.state : "never")))];
+        nodeHead(d)];
       if (d.state === "never") {
         show([head, h("div", { class: "panel" }, h("p", { class: "muted", text: "Enrolled but never reported. On the VM: doas wasp-hive-report.sh status" }))]);
         return schedule(function () { nodeView(name); });
       }
       var r = d.report || {}, s = d.summary || {};
       head.push(h("div", { class: "meta muted" },
-        [d.client, r.domain, r.hostname, "WASP " + (r.wasp_release || "?"), d.source_ip ? "from " + d.source_ip : null, "last report " + ago(d.received_at)]
+        [d.label ? d.node : null, d.client, r.domain, r.hostname === d.node ? null : r.hostname, "WASP " + (r.wasp_release || "?"), d.source_ip ? "from " + d.source_ip : null, "last report " + ago(d.received_at)]
           .filter(Boolean).join(" · ")));
 
       show([head, h("div", { class: "grid" },
@@ -552,7 +577,7 @@
     return [top, h("div", { class: "spacer" }), table(["", "Site", "Linked as", "Why", "On the VM"],
       rows.map(function (r) {
         var x = r[1];
-        return [r[0], x.domain, (x.text ? "\u201c" + x.text + "\u201d" : "") + (x.where ? " on " + x.where : ""),
+        return [r[0], me.role === "client" ? x.domain : h("a", { class: "mono link", href: "#/lookup/" + encodeURIComponent(x.domain), title: "Look into it", text: x.domain }), (x.text ? "\u201c" + x.text + "\u201d" : "") + (x.where ? " on " + x.where : ""),
           (x.reasons || []).join("; ") + (x.title ? " — its page now: \u201c" + x.title + "\u201d" : ""),
           "wp-links.sh clean --links " + x.domain];
       }), "Every checked link leads where it should.")];
@@ -657,8 +682,8 @@
         var fw = d.framework, nodes = d.nodes || [];
         var thead = h("tr", null, h("th", { text: "Control" }), nodes.map(function (n) {
           // Upright while there is room; many sites are turned on their side.
-          return h("th", { class: "node" + (nodes.length > 8 ? " tall" : ""), title: (n.client ? n.client + " / " : "") + n.node },
-            h("a", { href: "#/node/" + encodeURIComponent(n.node) }, h("b", null, String(n.domain || n.node).split(/(?=\.)/).map(function (x, i) { return [i ? h("wbr") : null, x]; })), n.domain && n.domain !== n.node ? h("small", { text: n.node }) : null));
+          return h("th", { class: "node" + (nodes.length > 8 ? " tall" : ""), title: (n.client ? n.client + " / " : "") + (n.label ? n.label + " / " : "") + n.node },
+            h("a", { href: "#/node/" + encodeURIComponent(n.node) }, h("b", null, String(name(n)).split(/(?=\.)/).map(function (x, i) { return [i ? h("wbr") : null, x]; })), n.domain && n.domain !== n.node ? h("small", { text: n.node }) : null));
         }));
         var scoreRow = h("tr", { class: "scope-row" }, h("td", null, h("b", { text: "Score" })), nodes.map(function (n) {
           return h("td", { class: "cell mono", text: n.score === null || n.score === undefined ? "–" : n.score });
@@ -671,7 +696,7 @@
           }
           return h("tr", null, label, nodes.map(function (n) {
             var st = (n.statuses || [])[i] || "unknown";
-            return h("td", { class: "cell " + st, title: n.node + ": " + st + "\n" + (c.checks || []).map(function (k) { return "• " + (d.checks[k] || k); }).join("\n"), text: STATUS_SYM[st] || "?" });
+            return h("td", { class: "cell " + st, title: name(n) + ": " + st + "\n" + (c.checks || []).map(function (k) { return "• " + (d.checks[k] || k); }).join("\n"), text: STATUS_SYM[st] || "?" });
           }));
         });
         show([
@@ -696,7 +721,7 @@
   var pages = window.HIVE_PAGES({ h: h, svg: svg, api: api, clear: clear, show: show, fail: fail, chrome: chrome, stamp: stamp, schedule: schedule, cleanup: cleanup,
     me: function () { return me; }, signedIn: signedIn, login: function () { loginView(); }, route: function () { route(); }, panel: panel, table: table, kv: kv, pill: pill, sevSpan: sevSpan, ago: ago });
   function route() {
-    leave();
+    visit++; leave();
     var hsh = location.hash || "#/";
     var m = hsh.match(/^#\/node\/(.+)$/);
     show(h("div", { class: "loading", text: "Loading…" }));
@@ -709,6 +734,8 @@
     if (hsh.indexOf("#/library") === 0) return pages.library();
     if (hsh.indexOf("#/report") === 0) return pages.report();
     if (hsh.indexOf("#/users") === 0) return pages.users();
+    if (hsh.indexOf("#/settings") === 0) return pages.settings();
+    if (hsh.indexOf("#/lookup") === 0) return pages.lookup(decodeURIComponent(hsh.slice(9)));
     return fleetView();
   }
   window.addEventListener("hashchange", function () { if (me.user) route(); else loginView(); });

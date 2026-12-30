@@ -331,6 +331,54 @@ class Safety(unittest.TestCase):
         self.assertEqual(net.fetch("ftp://example.com/")["error"], "not a web address")
         self.assertEqual(net.fetch("file:///etc/passwd")["error"], "not a web address")
 
+    def test_a_bad_certificate_is_the_result(self):
+        """2.14: never quietly on over http. What http says is kept apart, and is
+        at most a reason to look."""
+        d = tempfile.mkdtemp()
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "2",
+                        "-keyout", d + "/k", "-out", d + "/c", "-subj", "/CN=other.example"], check=True, capture_output=True)
+        tls, web = (http.server.ThreadingHTTPServer(("127.0.0.1", 0), PageServer) for _ in range(2))
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(d + "/c", d + "/k")
+        tls.socket = ctx.wrap_socket(tls.socket, server_side=True)
+        PAGES.update({"/spins": (200, {}, "<title>Best Online Casino</title>"), "/nice": (200, {}, "<title>St Mary's</title>"),
+                      "/back": (302, {"Location": "https://church.example/spins"}, "")})
+        for s in (tls, web):
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        real = lc._Pinned
+        lc._Pinned = lambda scheme, host, port, ip: real(scheme, host, (tls if scheme == "https" else web).server_address[1], ip)
+
+        class N(FakeNet):
+            fetch = lc.Net.fetch
+
+            def _public_ip(self, h, p):
+                return "127.0.0.1"
+        net = N(0, rdap={"church.example": int(time.time()) - 9 * 365 * 86400})
+        try:
+            r = lc.check_domain(net, "church.example", "https://church.example/spins")
+            self.assertTrue(r["tls_error"])
+            self.assertEqual((r["category"], r["title"], r["status"], r["final_domain"]), (None, "", 0, ""), "nothing of it is taken for the page")
+            self.assertEqual((r["unverified"]["category"], r["unverified"]["title"]), ("gambling", "Best Online Casino"))
+            lvl, why = lc.verdict(r)
+            self.assertEqual(lvl, "look", "unverified content alone never says: remove it")
+            self.assertIn("could not be verified", why[0])
+            self.assertIn("Not verified", why[1])
+            r = lc.check_domain(net, "church.example", "https://church.example/nice")
+            self.assertEqual((lc.verdict(r)[0], len(lc.verdict(r)[1])), ("look", 1), "a harmless page over http is no clean bill")
+            r = lc.check_domain(net, "church.example", "https://church.example/back")
+            self.assertEqual(r.get("unverified"), None, "http that leads back to the bad certificate ends there")
+            # What can be known without the page still decides.
+            r = lc.check_domain(N(0, rdap={"church.example": {"registered": 1, "ns": ["ns1.sedoparking.com"]}}), "church.example", "https://church.example/nice")
+            self.assertEqual(lc.verdict(r)[0], "bad")
+            # A link that was http all along is read as visitors get it.
+            self.assertEqual(lc.check_domain(net, "church.example", "http://church.example/spins")["category"], "gambling")
+        finally:
+            lc._Pinned = real
+            for s in (tls, web):
+                s.shutdown()
+                s.server_close()
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_redirect_into_the_network_refused(self):
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), PageServer)
         port = srv.server_address[1]

@@ -154,7 +154,7 @@ window.HIVE_PAGES = function (k) {
   function outsidePanel(o) {
     if (!o) return h("p", { class: "muted", text: "Not looked at yet. WASP 10.86 and later does it every day; on the VM: doas wasp-outside.sh check" });
     var known = o.items.filter(function (i) { return i.state !== "unknown"; }), good = known.filter(function (i) { return i.state === "pass"; });
-    return h("div", null, h("p", { class: "muted", text: good.length + " of " + known.length + " in order, looked at " + ago(o.at) + ". The same things sites like web-check.xyz look at." }),
+    return h("div", null, h("p", { class: "muted", text: good.length + " of " + known.length + " in order, looked at " + ago(o.at) + ". Reported by the VM about itself, not checked by the Hive. The same things sites like web-check.xyz look at." }),
       h("div", { class: "ogrid" }, OG.map(function (g) {
         var l = o.items.filter(function (i) { return i.group === g[0]; }).sort(function (a, b) { return OR[a.state] - OR[b.state]; });
         if (!l.length) return null;
@@ -163,13 +163,19 @@ window.HIVE_PAGES = function (k) {
         })));
       })));
   }
+  function certsPanel(c) {
+    if (!c.on) return null;
+    return k.panel("Certificates for your domains", "gap", c.news.length ? h("ul", { class: "olist wide" }, c.news.map(function (n) {
+      return h("li", null, mark("weak"), h("div", null, h("b", { text: n.by + " issued a certificate for " + n.domain }), h("div", { class: "note", text: "First seen " + ago(n.at) + " for " + n.names.join(", ") + ". Nobody has seen this issuer here before. If you did not change your proxy, host or a service that uses the name, find out who asked for it." })));
+    })) : h("p", { class: "muted", text: c.looked ? "No new issuer in the last 30 days, on " + num(c.looked) + (c.looked === 1 ? " domain." : " domains.") : "The first round is still going: one domain every ten minutes." }));
+  }
   var oby = "point";
   function outside() {
     api("/api/v1/outside").then(function (d) {
       k.chrome(true, null);
       var S = {}, looked = d.sites.filter(function (s) { return s.at; }), none = d.sites.filter(function (s) { return !s.at; }), body;
       d.sites.forEach(function (s) { S[s.node] = s; });
-      function nm(n) { return (S[n] && S[n].domain) || n; }
+      function nm(n) { return (S[n] && (S[n].label || S[n].domain)) || n; }
       function to(n) { return "#/node/" + encodeURIComponent(n); }
       function all(st) { return d.points.filter(function (p) { return p.state === st; }); }
       if (oby === "point") {
@@ -191,9 +197,10 @@ window.HIVE_PAGES = function (k) {
         }), "No site has looked yet."));
       }
       k.show([h("div", { class: "page-head" }, h("h1", { text: "From outside" })),
-        h("p", { class: "note", text: "What a stranger's checker, such as web-check.xyz, says about your sites. Each VM looks at its own site once a day. A good grade means a tidy front door; it says nothing about an old plugin, which is under Flaws." }),
+        h("p", { class: "note", text: "What a stranger's checker, such as web-check.xyz, says about your sites. Each VM looks at its own site once a day and reports it; the Hive has not checked it, and a VM that was broken into can say anything. A good grade means a tidy front door; it says nothing about an old plugin, which is under Flaws." }),
         h("div", { class: "kpis" }, kpi(all("fix").length, "Kinds of thing to fix", all("fix").length ? "warning" : "zero"), kpi(all("weak").length, "Could be better", ""), kpi(looked.length, "Sites looked at", ""), kpi(none.length, "Not yet", none.length ? "stale" : "zero")),
         h("div", { class: "toolbar" }, seg([["point", "By point"], ["site", "By site"]], oby, "Group", function (v) { oby = v; outside(); })), body,
+        certsPanel(d.certs || {}),
         none.length ? k.panel("Not looked at yet: WASP 10.86 and later does it", "gap", h("div", { class: "tags" }, none.map(function (s) { return h("a", { class: "tag", href: to(s.node), text: nm(s.node) }); }))) : null]);
       k.schedule(outside);
     }).catch(k.fail);
@@ -213,7 +220,7 @@ window.HIVE_PAGES = function (k) {
       var box = h("div"), S = {};
       d.sites.forEach(function (s) { S[s.node] = s; });
       var q = h("input", { type: "search", placeholder: "CVE, plugin or site", value: sq, "aria-label": "Filter" });
-      function nm(n) { return (S[n] && S[n].domain) || n; }
+      function nm(n) { return (S[n] && (S[n].label || S[n].domain)) || n; }
       function draw() {
         k.clear(box);
         var f = sq.toLowerCase(), rows = d.findings.filter(function (x) {
@@ -268,7 +275,7 @@ window.HIVE_PAGES = function (k) {
           var hot = srv.filter(function (x) { return !x.na; }), off = {};
           srv.forEach(function (x) { if (x.na) (off[x.na] = off[x.na] || []).push(x); });
           box.appendChild(h("section", { class: "panel gap" },
-            h("div", { class: "page-head" }, h("h1", null, h("a", { href: "#/node/" + encodeURIComponent(s.node), text: s.domain || s.node })),
+            h("div", { class: "page-head" }, h("h1", null, h("a", { href: "#/node/" + encodeURIComponent(s.node), text: s.label || s.domain || s.node })),
               h("span", { class: old || s.result !== "complete" ? "bad" : "muted", text: s.at ? (s.result === "complete" ? "" : "scan " + s.result + ", ") + "scanned " + ago(s.at) : s.result === "never" ? "waiting for its first report" : "not scanned yet; the scan runs daily" })),
             h("h2", { text: "WordPress, plugins and themes" }), table(["Severity", "CVE", "In", "Fixed in"], wp.map(function (x) { return line(x).concat([fix(x)]); }), "No known flaw in what is installed."),
             h("h2", { class: "sub", text: "The server under it" + (s.host_at ? ", scanned " + ago(s.host_at) : "") }),
@@ -279,7 +286,7 @@ window.HIVE_PAGES = function (k) {
         // A scan that is late or did not finish is said out loud; the rest is one line.
         function old(s) { return !s.at || d.now - s.at > 48 * 3600 || s.result !== "complete"; }
         function tags(l) { return h("div", { class: "tags" }, l.map(function (s) {
-          return h("a", { class: "tag big-tag", href: "#/node/" + encodeURIComponent(s.node) }, (s.domain || s.node) + "  ", h("span", { class: old(s) ? "bad" : "muted", text: (s.result === "complete" ? "" : "scan " + s.result + ", ") + (s.at ? ago(s.at) : "not scanned") }));
+          return h("a", { class: "tag big-tag", href: "#/node/" + encodeURIComponent(s.node) }, (s.label || s.domain || s.node) + "  ", h("span", { class: old(s) ? "bad" : "muted", text: (s.result === "complete" ? "" : "scan " + s.result + ", ") + (s.at ? ago(s.at) : "not scanned") }));
         })); }
         if (only.length) {
           var late = only.filter(old), fine = only.filter(function (s) { return !old(s); });
@@ -287,7 +294,7 @@ window.HIVE_PAGES = function (k) {
             fine.length > 12 ? h("details", { class: "off" }, h("summary", null, num(fine.length) + " sites, each scanned in the last two days"), tags(fine)) : tags(fine))));
         }
         if (clean.length) box.appendChild(k.panel("Nothing known on these", "gap", h("div", { class: "tags" }, clean.map(function (s) {
-          return h("a", { class: "tag big-tag", href: "#/node/" + encodeURIComponent(s.node) }, h("span", { class: "good", text: "✓ " }), (s.domain || s.node) + "  ", h("span", { class: "muted", text: ago(s.at) }));
+          return h("a", { class: "tag big-tag", href: "#/node/" + encodeURIComponent(s.node) }, h("span", { class: "good", text: "✓ " }), (s.label || s.domain || s.node) + "  ", h("span", { class: "muted", text: ago(s.at) }));
         }))));
         if (!box.firstChild) box.appendChild(h("p", { class: "empty", text: "Nothing matches." }));
       }
@@ -484,6 +491,8 @@ window.HIVE_PAGES = function (k) {
   // ── Users (2.2) ────────────────────────────────────────────────────────────
   var MISSING = { password: "a password", totp: "an authenticator" };
   function until(t) { return new Date(t * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); }
+  // Settings: two pages behind one name in the menu (2.13).
+  function tabs(cur) { return seg([["users", "Users"], ["settings", "Outside services"]], cur, "Settings", function (v) { location.hash = "#/" + v; }); }
   function users(done) {
     api("/api/v1/users").then(function (d) {
       k.chrome(true, null);
@@ -533,7 +542,7 @@ window.HIVE_PAGES = function (k) {
         });
         return s;
       }
-      k.show([h("div", { class: "page-head" }, h("h1", { text: "Users" }), h("label", { class: "code-l inline" }, "Your authenticator code, for each change", code)), msg,
+      k.show([tabs("users"), h("div", { class: "page-head" }, h("h1", { text: "Users" }), h("label", { class: "code-l inline" }, "Your authenticator code, for each change", code)), msg,
         done && done.handover ? card(done.handover) : null, editing,
         h("div", { class: "grid" },
           h("div", { class: "span-8" }, h("section", { class: "panel" }, table(["Name", "Role", "State", "Last sign-in", "Signed in", ""], d.users.map(function (u) {
@@ -594,6 +603,7 @@ window.HIVE_PAGES = function (k) {
       h("label", null, nt ? "The six digits it shows now" : "Authenticator code", t), go, err)));
     p1.focus();
   }
-  k.num = num; k.country = country; k.short = short;
-  return { report: window.HIVE_REPORT(k), users: function () { users(); }, setup: setup, attacks: attacks, vulns: vulns, outside: outside, outsidePanel: outsidePanel, wazuh: wazuh, library: function () { libraryPage(); } };
+  k.num = num; k.country = country; k.short = short; k.seg = seg; k.tabs = tabs;
+  var look = window.HIVE_LOOKUP(k);
+  return { lookup: look.page, settings: look.settings, report: window.HIVE_REPORT(k), users: function () { users(); }, setup: setup, attacks: attacks, vulns: vulns, outside: outside, outsidePanel: outsidePanel, wazuh: wazuh, library: function () { libraryPage(); } };
 };

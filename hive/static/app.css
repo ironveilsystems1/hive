@@ -387,3 +387,27 @@ td > details.off { margin: 0; padding: 0; border: 0; } .dense td.muted.opt { whi
 .omark{font-weight:700;text-align:center}
 .oeach{margin:.4rem 0 0;padding-left:1.1rem}
 #nav a{white-space:nowrap}
+
+/* Look up (2.13) */
+.look input{flex:1 1 20rem}
+.host{overflow-wrap:anywhere}
+.lookers,.svcs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,22rem),1fr));gap:1rem;align-items:start}
+.svcs{grid-template-columns:repeat(auto-fill,minmax(min(100%,27rem),1fr))}
+.looker.off{border-style:dashed}
+.looker .page-head,.svc .page-head{margin-bottom:.4rem}
+.verdict{font-weight:600;font-size:1.05rem}
+.own-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr));gap:0 2rem;overflow-wrap:anywhere}
+.shot{display:block;width:100%;height:auto;margin:.6rem 0;border:1px solid var(--border);border-radius:4px}
+.link-btn{background:none;border:0;padding:0;color:inherit;text-decoration:underline;cursor:pointer;font:inherit}
+.tick{display:block;margin:.5rem 0}.tick.inl{display:inline-block;margin:0 0 0 1rem}
+.svc .picks{margin:.8rem 0}
+.own-grid{margin-top:.8rem}
+.svc a{text-decoration:underline}
+.svc input[type=password],.svc input[type=number]{padding:.45rem .55rem;margin-top:.2rem;box-sizing:border-box;max-width:100%}
+.svc input[type=number]{width:9rem}
+.svc .picks .code-l{display:flex;margin:.4rem 0}
+.svc p{margin:.5rem 0}.svc input[type=checkbox]{margin-left:0}
+@media (max-width:1560px){#refreshed{display:none}#nav a{padding-left:.6rem;padding-right:.6rem}}
+.svc .picks{display:block;max-height:none;overflow:visible}
+.rename{flex-wrap:wrap}.rename input{flex:1 1 16rem;font-size:1.1rem}.rename p{flex-basis:100%;margin:0}
+.btn.small{padding:.15rem .6rem;font-size:.8rem}

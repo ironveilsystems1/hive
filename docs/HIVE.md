@@ -237,6 +237,9 @@ administrator's own authenticator.
 |---|---|---|---|
 | Fleet, attacks, flaws, from outside, compliance, report | all sites | all sites | the sites of the clients you tick |
 | Wazuh | yes | yes | no |
+| Look up: what is our own | yes | yes | no |
+| Look up: ask an outside service, and their settings | yes | no | no |
+| Rename a site | yes | no | no |
 | Library | add, remove | look | no |
 | Users, and the list of sign-ins | yes | no | no |
 
@@ -286,7 +289,7 @@ one loses his phone: `hive-admin user-reset <name>` on the Hive's console. Users
 | `hive-admin rotate <node>` | new token; the old one stops working. Re-enroll the VM with the new line |
 | `hive-admin revoke <node>` | stop accepting that VM; it disappears from the dashboard |
 | `hive-admin user-add <name> --viewer` | a user who only looks; without `--viewer` an administrator |
-| `hive-admin user-add <name> --code` | prints a setup code for them, as the Users page does |
+| `hive-admin user-add <name> --code` | prints a setup code for them, as Settings → Users does |
 | `hive-admin user-reset <name>` | new password and authenticator; signs the user out everywhere. `--code` as above |
 | `hive-admin user-disable <name>` | and signed out everywhere |
 | `hive-admin audit 50` | the last 50 sign-ins, refusals, enrollments and changes |
@@ -529,6 +532,8 @@ connects out to addresses that come from the VMs, so:
   scripts. The dashboard shows what it found as text, never as a link or HTML.
 - **A compromised VM** could make the Hive visit up to 500 public sites of its
   choosing, at the worker's pace. That is the whole of what it gains.
+- **A certificate that cannot be verified is the result** (2.14). The page is not judged. What plain http answers is shown apart,
+  marked "not verified", and is at most a reason to look: anybody on the way can write it.
 - **Sites see the Hive's address.** A site's owner can tell that the Hive
   looked at it, and a parked domain may log it. If that matters, give the Hive
   its own way out.
@@ -546,6 +551,46 @@ VM, then `python3 hive/linkcheck.py links.json` (or `--domain <name>`).
 | `LINKCHECK_PER_HOUR` | `60` | domains checked an hour, across the fleet |
 
 ---
+
+## A name people know (2.14)
+
+A site is shown under its VM's name, such as `wp06`. To show something better, open the site and press **Rename** (administrators).
+It may be 60 characters long, and no two sites may share one. Everybody who sees the site sees the name, also its client's account
+and the monthly report. `hive-admin`, the library and the VM itself keep the node name, which stays visible in small print.
+*Back to `wp06`* takes the name away again.
+
+## Look up (2.13)
+
+![Look up: what the Hive finds by itself, and below it the services that can be asked](hive-lookup.webp)
+
+Somebody forwards a strange link, or a site links to a domain that turned odd. Paste it. It needs `LINKCHECK=1`, like the links check.
+
+**Free, by the Hive itself.** The registry (age, owner's registrar, expiry), DNS and mail records, whose network it is in, where the
+page leads and what it is, Cloudflare's filter, Tor exits, and what the Hive already has: which of your sites link to it, and
+whether it attacked them. [Phishing.Database](https://github.com/Phishing-Database/Phishing.Database) (MIT) is fetched whole once a day and searched here, so
+nobody learns what you looked for. A link on your sites that is on it is shown "to look at": such lists are wrong now and then.
+
+**Others, if you want them** (Settings → Outside services). None is needed.
+
+| Service | It answers | The button closes at | Beyond that |
+|---|---|---|---|
+| [Google Web Risk](https://cloud.google.com/web-risk/pricing) | on Google's lists? | 100,000 a month | $0.50 for each 1,000, up to the dollars a month you set |
+| [urlscan.io](https://urlscan.io/pricing) | a picture, where it leads | 50 private scans a day | a paid plan; there is no bill by use |
+| [abuse.ch](https://abuse.ch/terms-of-use/) | known for malware? | 200 a day (our own limit) | not for profit only, or the paid subscription |
+| [AbuseIPDB](https://www.abuseipdb.com/pricing) | how often reported (addresses) | 1,000 a day | a paid plan |
+| [VirusTotal](https://docs.virustotal.com/reference/public-vs-premium-api) | how many scanners call it bad | 500 a day | **not in a business** with the free key |
+| [Cert Spotter](https://sslmate.com/ct_search_api/) | which certificates exist | 10 an hour, no key | a key of theirs |
+
+Prices and limits were read in December 2026. Theirs count.
+
+- **Nothing is asked by itself**, except Cert Spotter for your own domains, once a day each. Then *From outside* says when an issuer
+  nobody saw before made a certificate for one of them.
+- **Counted before it is sent**, so a time-out can only make the count too high. If a service says "enough", the button closes too.
+- **Google** counts by the month in Pacific time and for the whole billing account. If something else of yours uses Web Risk there, the
+  Hive cannot know: set a quota or a budget alert at Google as well.
+- **What is sent** is the address without what follows a `?` or `#`, and without a password. The page shows it before you press. Each
+  question is in the list of what happened, with who asked.
+- **Keys** are in `/var/lib/wasp-hive/services.json`, readable by the Hive only, in its backup, and never shown again.
 
 ## Attacks and blocks (2.0)
 

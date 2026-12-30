@@ -3,6 +3,37 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.14 — A bad certificate is an answer
+
+Found by an outside review of 2.12.
+
+- **Fixed: the link check went on over plain http when a certificate could not be verified**, and judged the site by what came
+  back. Anybody on the way can write that. Now the bad certificate is the result, and nothing of the page is taken over.
+- What plain http answers is asked apart, shown apart, and marked "not verified". It can make a link one to look at. It can
+  not call it one to remove, call it fine, or become what later checks are compared with.
+- So a parked domain without a certificate can move from "remove" to "look". Its nameservers, its registry record and
+  Cloudflare's filter still decide by themselves.
+- **A name of your own for each site.** An administrator opens a site, presses **Rename** and types what people call it. Tiles,
+  lists, flaws, reports and searches show it, with the VM's own name beside it. The VM is not touched: commands and addresses keep its node name.
+- **From outside** says that each VM reports about itself, and that the Hive has not checked it.
+
+## 2.13 — Is this link bad?
+
+- **Look up**, a new page. Paste a link, a domain, an IP address or a mail address. The Hive looks by itself, free and without
+  an account: registry and age, DNS, mail records, whose network, where the page leads and what it is, Cloudflare's filter, Tor
+  exits, a list of phishing sites, which of your sites link to it, and whether it attacked them.
+- Links are taken out of Outlook Safe Links, Proofpoint, Base64 and `hxxp://bad[.]com` first. One button copies the address so
+  that nobody can click it in a mail.
+- **Outside services**, each off until an administrator adds a key: Google Web Risk, urlscan.io (always private), abuse.ch,
+  AbuseIPDB, VirusTotal, Cert Spotter. The button closes at the free amount. Going on is a box to tick, with the price, a link
+  to theirs, and a limit in dollars for the one that bills by use.
+- abuse.ch and VirusTotal are free for some uses only: their condition has a box of its own.
+- What follows a `?` or `#`, and any password, is cut off before anything is sent or stored.
+- With Cert Spotter on, the Hive looks at your own domains daily and says when a new issuer made a certificate for one.
+- Links on your sites that are on the phishing list are shown to look at.
+- **Users** is now under **Settings**.
+- Fixed: a page that was left could still draw over the one opened after it, when its answer came late.
+
 ## 2.12 — What a stranger's checker says
 
 - **From outside**, a new page: what sites like web-check.xyz would say about every site, by point or by site, with

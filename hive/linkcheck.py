@@ -344,9 +344,14 @@ class Net:
             raise LookupError("does not resolve")
         return ips[0]
 
-    def fetch(self, url):
-        """-> dict(final_url, status, title, desc, text, redirects, error)."""
-        out = {"final_url": url, "status": 0, "title": "", "desc": "", "text": "", "redirects": [], "error": ""}
+    def fetch(self, url, over_http=False):
+        """-> dict(final_url, status, title, desc, text, redirects, error, tls_error, unverified).
+
+        2.14: when a certificate cannot be verified, that is the result: tls_error
+        says why, and nothing of the page is taken over. What plain http answers is
+        asked apart and kept apart, in "unverified": anybody on the way can write
+        it, so it is a reason to look, never proof, and never a clean bill."""
+        out = {"tls_error": "", "unverified": None, "final_url": url, "status": 0, "title": "", "desc": "", "text": "", "redirects": [], "error": ""}
         for _hop in range(6):
             u = urllib.parse.urlsplit(url)
             if u.scheme not in ("http", "https") or not u.hostname:
@@ -367,10 +372,14 @@ class Net:
                 conn.close()
             except ssl.SSLError as e:
                 if u.scheme == "https":
+                    why = getattr(e, "verify_message", "") or str(e)
+                    out.update(final_url=url, status=0, tls_error=why[:120], error="its certificate could not be verified: " + why[:120])
                     # Parking pages often have no certificate for the name.
-                    url = urllib.parse.urlunsplit(("http",) + tuple(u)[1:])
-                    out["redirects"].append("https failed (%s), tried http" % str(e)[:60])
-                    continue
+                    if not over_http:
+                        h = self.fetch(urllib.parse.urlunsplit(("http",) + tuple(u)[1:]), over_http=True)
+                        if not h["error"]:
+                            out["unverified"] = {k: h[k] for k in ("final_url", "status", "title", "desc", "text", "redirects")}
+                    return out
                 out["error"] = str(e)[:120]
                 return out
             except (OSError, LookupError, PermissionError, http.client.HTTPException) as e:
@@ -471,6 +480,12 @@ def check_domain(net, domain, sample_url=""):
         res.update(final_url=page["final_url"], status=page["status"], title=page["title"], error=page["error"],
                    redirects=page["redirects"][:5])
         res["final_domain"] = registrable(urllib.parse.urlsplit(page["final_url"]).hostname or "")
+        if page.get("tls_error"):
+            res["tls_error"], res["final_domain"] = page["tls_error"], ""
+            p = page.get("unverified")
+            if p:
+                cat, ev = classify(p["title"], p["desc"], p["text"], p["final_url"], domain)
+                res["unverified"] = {"final_url": p["final_url"], "status": p["status"], "title": p["title"], "category": cat, "evidence": ev}
         if not page["error"]:
             res["category"], res["evidence"] = classify(page["title"], page["desc"], page["text"], page["final_url"], domain)
     return res
@@ -517,6 +532,12 @@ def verdict(res, linked_by=0, baseline=None):
         bad.append("the site there now looks like %s: %s" % (cat, res.get("evidence", "")))
     elif cat == "parked":
         bad.append("parked or for sale, so the owner let it go: %s" % res.get("evidence", ""))
+    if res.get("tls_error"):
+        look.append("its certificate could not be verified (%s): visitors get a warning, and what the site shows is not known" % res["tls_error"])
+        p = res.get("unverified") or {}
+        if p.get("category"):
+            look.append("over plain http, which anybody on the way can change, the page there %s: %s. Not verified: look yourself"
+                        % ("is parked or for sale" if p["category"] == "parked" else "looks like " + p["category"], p.get("evidence", "")))
     reg = res.get("registered_at") or 0
     if reg and linked_by and reg > linked_by + 86400:
         bad.append("registered again on %s, after this site last saved the link (%s): a new owner"

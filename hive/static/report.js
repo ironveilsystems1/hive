@@ -116,7 +116,7 @@ window.HIVE_REPORT = function (k) {
       h("section", null, h("h2", { text: "The websites" }), h("table", null, h("thead", null, h("tr", null, ["Website", "Attacks", "Health, day by day", "Open flaws", "Now", "Lowest score"].map(function (t) { return h("th", { text: t }); }))),
         h("tbody", null, d.sites.slice().sort(function (a, b) { return b.attacks - a.attacks; }).map(function (x) {
           var l = low(x);
-          return h("tr", null, h("td", null, h("b", { text: x.domain || x.node }), !d.client && x.client ? h("small", { text: x.client }) : null), h("td", { class: "r-n1", text: num(x.attacks) }), h("td", null, strip(d, x)), h("td", null, flaws(x)),
+          return h("tr", null, h("td", null, h("b", { text: x.label || x.domain || x.node }), !d.client && x.client ? h("small", { text: x.client }) : null), h("td", { class: "r-n1", text: num(x.attacks) }), h("td", null, strip(d, x)), h("td", null, flaws(x)),
             h("td", { text: { ok: "healthy", stale: "no recent report", never: "never reported" }[x.state] || x.state }), h("td", { text: l === null ? "–" : l + "%" }));
         }))),
         h("p", { class: "r-note" }, h("i", { class: "r-key r-o" }), "healthy  ", h("i", { class: "r-key r-w" }), "something to look at  ", h("i", { class: "r-key r-c" }), "critical  ", h("i", { class: "r-key r-n" }), "no report. The worst moment of a day gives it its colour. Open flaws: critical and high ones in WordPress, its plugins and themes, at the end of the period.")),

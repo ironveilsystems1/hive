@@ -6,6 +6,7 @@ with a throwaway key for the HTTP tests.
 
     python3 test/test-hive.py
 """
+import calendar
 import http.client
 import json, re
 import os
@@ -491,6 +492,91 @@ class Http(unittest.TestCase):
         with self.hive.store.lock, self.hive.store.conn() as c:
             c.execute("UPDATE accounts SET clients=? WHERE name='cas'", (json.dumps(clients),))
 
+    def test_who_may_look_up_and_who_may_ask(self):
+        now = int(time.time())
+        ck = self.two_clients(now)
+        ops = {"Cookie": "hive_session=" + "o" * 40}
+        post = lambda p, b, h: (lambda r: (r[0].status, json.loads(r[1] or b"{}")))(self.req("POST", "/api/v1/" + p, b, h))      # noqa: E731
+        asked, desk, old = [], self.hive.desk, self.hive.cfg["LINKCHECK"]
+        keep = desk.ask, desk.own
+        desk.ask = lambda *a, **k: asked.append(a) or (200, b"{}", {})
+        desk.own = lambda t: {"level": "ok"}
+        try:
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                c.execute("INSERT INTO sessions VALUES (?,?,?,?,?)", (hs.sha256_hex("o" * 40), "ops", now, now + 3600, ""))
+                c.execute("INSERT INTO links_inventory VALUES ('a1', 1, ?)", (json.dumps([{"domain": "www.evil.example", "where": "Home"}]),))
+            self.grant("Client A")
+            self.assertEqual(self.req("GET", "/api/v1/lookup")[0].status, 401)
+            self.assertEqual(post("lookup/own", {"d": "x.example"}, {})[0], 401)
+            for p in ("lookup", "services", "lookup/scan/0196d976-07f6-7aae-8a57-aa019145f31c"):
+                self.assertEqual(self.req("GET", "/api/v1/" + p, headers=ck)[0].status, 403, p)
+            for p in ("read", "own", "webrisk"):
+                self.assertEqual(post("lookup/" + p, {"d": "x.example"}, ck)[0], 403, p)
+            self.assertEqual(post("lookup/own", {"d": "x.example"}, ops)[0], 409, "off until LINKCHECK=1")
+            self.hive.cfg["LINKCHECK"] = "1"
+            st, j = post("lookup/read", {"d": "https://evil.example/a?token=SECRET"}, ops)
+            self.assertEqual((st, j["ours"][0]["node"], j["target"]["url"]), (200, "a1", "https://evil.example/a"))
+            self.assertEqual(post("lookup/read", {"d": "10.1.1.1"}, ops)[0], 400)
+            self.assertEqual(post("lookup/own", {"d": "evil.example"}, ops)[0], 200)
+            self.assertEqual(post("lookup/webrisk", {"d": "evil.example"}, ops)[0], 409, "switched off")
+            self.assertEqual(post("services/webrisk", {"on": True, "key": "k" * 20}, ops)[0], 403, "a fresh code for each change")
+            desk.save("webrisk", {"on": True, "key": "k" * 20})
+            self.assertEqual(post("lookup/webrisk", {"d": "evil.example"}, ops)[0], 200)
+            self.assertEqual(post("lookup/abuseipdb", {"d": "evil.example"}, ops)[0], 409, "that one knows addresses only")
+            self.assertEqual(post("lookup/__init__", {"d": "evil.example"}, ops)[0], 404)
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                self.assertIn("evil.example", c.execute("SELECT detail FROM audit WHERE action='lookup'").fetchone()[0])
+                c.execute("UPDATE accounts SET role='viewer' WHERE name='cas'")
+            self.assertEqual(post("lookup/own", {"d": "evil.example"}, ck)[0], 200)
+            self.assertEqual(post("lookup/webrisk", {"d": "evil.example"}, ck)[0], 403, "a viewer spends nobody's quota")
+            self.assertEqual(self.req("GET", "/api/v1/services", headers=ck)[0].status, 403)
+            self.assertEqual(self.req("GET", "/api/v1/lookup/scan/0196d976-07f6-7aae-8a57-aa019145f31c", headers=ops)[0].status, 404, "only scans made here")
+            self.assertEqual(len(asked), 1)
+        finally:
+            desk.ask, desk.own = keep
+            self.hive.cfg["LINKCHECK"] = old
+            if os.path.exists(desk.file):
+                os.unlink(desk.file)
+            with self.hive.store.conn() as c:
+                c.execute("DELETE FROM sessions WHERE user='ops'")
+                for t in ("lookups", "lookup_use", "links_inventory"):
+                    c.execute("DELETE FROM " + t)
+            self.forget_two_clients()
+
+    def test_a_name_for_a_site(self):
+        """2.14: for the eye only, by administrators only, and in a client's own view too."""
+        now = int(time.time())
+        ck = self.two_clients(now)
+        ops = {"Cookie": "hive_session=" + "o" * 40}
+        with self.hive.store.lock, self.hive.store.conn() as c:
+            c.execute("INSERT INTO sessions VALUES (?,?,?,?,?)", (hs.sha256_hex("o" * 40), "ops", now, now + 3600, ""))
+        put = lambda node, label, h=ops: (lambda r: (r[0].status, json.loads(r[1] or b"{}")))(self.req("POST", "/api/v1/node-name", {"node": node, "label": label}, h))      # noqa: E731
+        fleet = lambda h: {n["node"]: n["label"] for n in json.loads(self.req("GET", "/api/v1/fleet", headers=h)[1])["nodes"]}      # noqa: E731
+        try:
+            self.assertEqual(put("a1", "x", {})[0], 401)
+            self.assertEqual(put("a1", "x", ck)[0], 403)
+            self.assertEqual(put("a1", "  The \n Clinic\x00 <b>  "), (200, {"node": "a1", "label": "The Clinic <b>"}))
+            self.assertEqual(fleet(ops)["a1"], "The Clinic <b>")
+            for bad, st in (("the clinic <B>", 409), ("a1", 409), ("x" * 61, 400), (7, 400), (["x"], 400)):
+                self.assertEqual(put("b1", bad)[0], st, bad)
+            self.assertEqual(put("nobody", "x")[0], 404)
+            self.grant("Client A")
+            self.assertEqual(fleet(ck), {"a1": "The Clinic <b>", "a2": ""})
+            for p in ("vulns", "outside"):
+                self.assertIn("The Clinic <b>", [s["label"] for s in json.loads(self.req("GET", "/api/v1/" + p, headers=ck)[1])["sites"]], p)
+            self.assertEqual(json.loads(self.req("GET", "/api/v1/node/a1", headers=ck)[1])["label"], "The Clinic <b>")
+            for same in ("a1", " "):
+                put("a1", "Again")
+                self.assertEqual(put("a1", same)[1]["label"], "", "its own name, or none: as before")
+            self.assertEqual(fleet(ops)["a1"], "")
+            with self.hive.store.conn() as c:
+                self.assertIn("a1: The Clinic", c.execute("SELECT detail FROM audit WHERE action='node-name' ORDER BY rowid").fetchone()[0])
+        finally:
+            with self.hive.store.conn() as c:
+                c.execute("DELETE FROM node_names")
+                c.execute("DELETE FROM sessions WHERE user='ops'")
+            self.forget_two_clients()
+
     def test_the_outside_view(self):
         """2.12: kept once per VM, cleaned, one point once with its sites, and
         a client sees its own."""
@@ -807,6 +893,215 @@ class Http(unittest.TestCase):
             self.assertLess(time.time() - t0, 5)
         finally:
             s.close()
+
+
+class Lookup(unittest.TestCase):
+    """2.13. Nothing here leaves the machine: the services are a list of answers."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.cfg = dict(hs.DEFAULTS, DATA_DIR=self.d, LINKCHECK="1")
+        self.store = hs.Store(self.d + "/hive.db")
+        self.sent = []
+        self.answer = (200, b"{}", {})
+
+        def ask(method, url, headers=None, body=None, limit=0, timeout=0):
+            self.sent.append((method, url, headers or {}, body or b""))
+            a = self.answer
+            return a.pop(0) if isinstance(a, list) else a
+        self.desk = hs.lookup.Desk(self.cfg, self.store, net=object(), ask=ask)
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def on(self, sid, **k):
+        return self.desk.save(sid, dict({"on": True, "key": "k" * 20, "terms": True}, **k))
+
+    def fill(self, sid, n, now):
+        with self.store.conn() as c:
+            for p in hs.lookup.periods(hs.lookup.SERVICES[sid]["period"], now)[0]:
+                c.execute("INSERT OR REPLACE INTO lookup_use VALUES (?,?,?)", (sid, p, n))
+
+    def test_what_was_typed(self):
+        t = hs.lookup.target
+        x = t("hxxps://user:pw@Bad[.]example.com/reset?token=SECRET#frag")
+        self.assertEqual((x["host"], x["url"], x["dropped"]), ("bad.example.com", "https://bad.example.com/reset", True))
+        self.assertEqual(x["safe"], "hxxps://bad[.]example[.]com/reset")
+        self.assertEqual(t("https://eu.safelinks.protection.outlook.com/?url=https%3A%2F%2Fevil.example%2Fa%3Fid%3D1&data=x")["url"], "https://evil.example/a")
+        self.assertEqual(t("https://urldefense.com/v3/__https://evil.example/a*b__;Kw!!x!y$")["url"], "https://evil.example/a+b")
+        self.assertEqual(t("https://urldefense.proofpoint.com/v2/url?u=http-3A__www.example.org_x-2Dy&d=1")["url"], "http://www.example.org/x-y")
+        self.assertEqual(t("someone@example.org")["host"], "example.org")
+        self.assertEqual(t("8.8.8.8")["kind"], "ip")
+        for bad in ("", "foo", "10.0.0.1", "http://127.0.0.1/", "http://[::1]/", "ftp://a.example/", "http://a b.example/", "javascript:alert(1)", "https://a.example:99999/"):
+            with self.assertRaises(hs.lookup.Refused, msg=bad):
+                t(bad)
+
+    def test_free_is_the_limit_until_somebody_pays(self):
+        now, t = time.time(), hs.lookup.target("https://a.example/x?token=SECRET")
+        with self.assertRaises(hs.lookup.Refused):
+            self.desk.webrisk(t, now)                       # off
+        self.assertEqual(self.sent, [])
+        self.on("webrisk")
+        self.fill("webrisk", 99999, now)
+        self.assertFalse(self.desk.webrisk(t, now)["bad"])  # number 100,000
+        self.assertNotIn("SECRET", repr(self.sent))
+        self.assertNotIn("kkkk", self.sent[0][1], "the key goes in a header, not in the address")
+        s = [x for x in self.desk.states(now) if x["id"] == "webrisk"][0]
+        self.assertEqual((s["used"], s["limit"], s["open"], s["cost"]), (100000, 100000, False, 0))
+        with self.assertRaises(hs.lookup.Refused):
+            self.desk.webrisk(t, now)
+        self.assertEqual(len(self.sent), 1, "refused before anything is sent")
+        with self.assertRaises(hs.lookup.Refused):
+            self.on("webrisk", paid=True)                   # how much is part of the yes
+        self.on("webrisk", paid=True, max=1)                # one dollar: 2,000 more
+        self.desk.webrisk(t, now)
+        s = [x for x in self.desk.states(now) if x["id"] == "webrisk"][0]
+        self.assertEqual((s["limit"], s["paying"]), (102000, True))
+        self.fill("webrisk", 102000, now)
+        with self.assertRaises(hs.lookup.Refused):
+            self.desk.webrisk(t, now)
+        self.assertEqual(self.on("webrisk", paid=True, max=10 ** 9)["max"], hs.lookup.MAX_USD)
+
+    def test_counted_even_when_nothing_answers(self):
+        self.on("urlscan")
+        now, t = time.time(), hs.lookup.target("a.example")
+
+        def dead(*a, **k):
+            raise hs.lookup.Refused("no answer")
+        good, self.desk.ask = self.desk.ask, dead
+        with self.assertRaises(hs.lookup.Refused):
+            self.desk.urlscan(t, now)
+        self.assertEqual([x["used"] for x in self.desk.states(now) if x["id"] == "urlscan"], [1])
+        # The service says it is enough (scans made on its own site count too): so it is.
+        self.desk.ask, self.answer = good, (429, b"", {})
+        with self.assertRaises(hs.lookup.Refused):
+            self.desk.urlscan(t, now)
+        self.assertEqual([x["open"] for x in self.desk.states(now) if x["id"] == "urlscan"], [False])
+        self.assertEqual([x["open"] for x in self.desk.states(now + 86400) if x["id"] == "urlscan"], [True])
+
+    def test_many_at_once_do_not_pass_the_limit(self):
+        self.on("urlscan")
+        now, ok = time.time(), []
+        self.fill("urlscan", 45, now)
+
+        def one():
+            try:
+                self.desk.take("urlscan", now)
+                ok.append(1)
+            except hs.lookup.Refused:
+                pass
+        ts = [threading.Thread(target=one) for _ in range(20)]
+        [x.start() for x in ts]
+        [x.join() for x in ts]
+        self.assertEqual(len(ok), 5)
+
+    def test_googles_month_is_pacific(self):
+        at = lambda *a: calendar.timegm(a + (0,) * (6 - len(a)))      # noqa: E731
+        p = lambda t: hs.lookup.periods("month", t)      # noqa: E731
+        self.assertEqual(p(at(2027, 1, 1, 7, 30))[0], ["2027-01/7", "2026-12/8"], "in the hour that is unsure, both count")
+        self.assertEqual(p(at(2026, 12, 15))[1], at(2027, 1, 1, 8))
+        self.assertEqual(p(at(2027, 3, 31, 9))[0], ["2027-03/7", "2027-03/8"])
+
+    def test_settings_are_kept_and_the_key_is_not_told(self):
+        for sid in ("abusech", "virustotal"):
+            with self.assertRaises(hs.lookup.Refused, msg=sid):
+                self.on(sid, terms=False)
+        self.on("abusech")
+        self.assertEqual(os.stat(self.desk.file).st_mode & 0o777, 0o600)
+        self.assertNotIn("kkkk", json.dumps(self.desk.states(time.time(), True)))
+        self.assertEqual(self.on("abusech", key="")["key"], "k" * 20, "saving without typing keeps the key")
+        with self.assertRaises(hs.lookup.Refused):
+            self.desk.save("abusech", {"on": True, "terms": True, "forget": True})
+        self.desk.save("abusech", {"on": False, "forget": True})
+        with open(self.desk.file) as fh:
+            self.assertNotIn("kkkk", fh.read())
+        with open(self.desk.file, "w") as fh:
+            fh.write("not json")
+        self.assertFalse(any(s["on"] for s in self.desk.states(time.time())))
+
+    def test_what_the_services_say(self):
+        now, t, ip = time.time(), hs.lookup.target("a.example"), hs.lookup.target("8.8.8.8")
+        for s in hs.lookup.SERVICES:
+            self.on(s)
+        J = lambda d: (200, json.dumps(d).encode(), {})      # noqa: E731
+        self.answer = J({"threat": {"threatTypes": ["SOCIAL_ENGINEERING"], "expireTime": "x"}})
+        r = self.desk.webrisk(t, now)
+        self.assertEqual((r["bad"], r["line"]), (True, "On Google's list: phishing"))
+        uid = "0196d976-07f6-7aae-8a57-aa019145f31c"
+        self.answer = J({"uuid": uid, "visibility": "private"})
+        self.assertTrue(self.desk.urlscan(t, now)["wait"])
+        self.assertEqual(json.loads(self.sent[-1][3])["visibility"], "private")
+        self.answer = J({"uuid": "../../etc/passwd"})
+        with self.assertRaises(hs.lookup.Refused):
+            self.desk.urlscan(t, now)
+        self.answer = (404, b"", {})
+        self.assertIsNone(self.desk.urlscan_result(uid))
+        self.answer = J({"verdicts": {"overall": {"malicious": True, "brands": [{"name": "Bank"}]}}, "page": {"url": "https://x.example/?t=1", "ip": "1.1.1.1"}, "lists": {"ips": [1, 2], "countries": []}})
+        r = self.desk.urlscan_result(uid)
+        self.assertIn("Bank", r["line"])
+        self.assertEqual(r["facts"][0][1], "https://x.example/")
+        self.answer = (200, b"<svg onload=alert(1)>", {})
+        self.assertIsNone(self.desk.urlscan_shot(uid), "a picture is a PNG or it is not passed on")
+        self.answer = [J({"query_status": "ok", "url_count": "3", "firstseen": "2026-01-02 x", "urls": [{"url_status": "online"}]}), J({"query_status": "ok", "data": [{"malware_printable": "Bad"}]})]
+        self.assertTrue(self.desk.abusech(t, now)["bad"])
+        self.answer = [J({"query_status": "no_results"}), J({"query_status": "no_result", "data": "Your search did not yield any results"})]
+        self.assertFalse(self.desk.abusech(t, now)["bad"])
+        self.answer = J({"data": {"totalReports": 9, "abuseConfidenceScore": 80, "isp": "I"}})
+        self.assertTrue(self.desk.abuseipdb(ip, now)["bad"])
+        self.answer = J({"data": {"attributes": {"last_analysis_stats": {"malicious": 1, "harmless": 60, "suspicious": 0}}}})
+        self.assertEqual((self.desk.virustotal(t, now)["bad"]), False)
+        self.answer = J([{"id": "7", "not_before": "2026-12-01T00:00:00Z", "issuer": {"friendly_name": "Let's Encrypt"}, "dns_names": ["a.example"]}])
+        self.assertIn("Let's Encrypt (1)", repr(self.desk.certs(t, now)["facts"]))
+        # Rubbish is refused with a sentence, never a traceback.
+        for name, x in (("webrisk", t), ("urlscan", t), ("abusech", t), ("abuseipdb", ip), ("virustotal", t), ("certs", t)):
+            for junk in ((200, b"[1]", {}), (200, b"nonsense", {}), (500, b"", {}), (401, b"", {}), (200, b'{"data":5}', {})):
+                self.answer = junk
+                try:
+                    self.desk.query(name, x, now)
+                except hs.lookup.Refused:
+                    pass
+
+    def test_the_list_of_phishing_sites(self):
+        self.answer = (200, b"<html>moved</html>" + b"\n" * 2000, {})
+        with self.assertRaises(hs.lookup.Refused):
+            self.desk.phish_fetch()
+        self.answer = (200, b"\n".join([b"p%d.example" % i for i in range(1500)] + [b"www.evil.example", b"page.shared.example", b""]), {})
+        self.desk.phish_fetch()
+        self.assertEqual(self.desk.phish_match({"evil.example", "shared.example", "good.example"}), {"evil.example"})
+        self.assertEqual(self.sent[-1][2], {}, "nothing about us goes with it")
+        with self.store.conn() as c:
+            c.execute("INSERT INTO nodes (name, client, token_hash, created) VALUES ('n','','x',0)")
+            c.execute("INSERT INTO links_inventory VALUES ('n', 1, ?)", (json.dumps([{"domain": "evil.example"}, {"domain": "good.example"}]),))
+            for d in ("evil.example", "good.example"):
+                c.execute("INSERT INTO linkcheck VALUES (?,1,1,NULL,?)", (d, json.dumps({"domain": d, "family": "clean", "dns": "ok", "rdap": "ok", "at": 1})))
+        self.desk.phish_fleet()
+        with self.store.conn() as c:
+            r = hs.node_links(c, "n", self.cfg, time.time())
+        self.assertEqual(([x["domain"] for x in r["look"]], r["bad"]), (["evil.example"], []))
+
+    def test_a_new_issuer_for_our_domain_is_news(self):
+        now = time.time()
+        with self.store.conn() as c:
+            c.execute("INSERT INTO nodes (name, client, token_hash, created) VALUES ('n','','x',0)")
+            c.execute("INSERT INTO reports VALUES ('n', 5, 5, '', ?)", (json.dumps({"domain": "www.ours.example"}),))
+        self.assertIsNone(self.desk.certs_step(now), "off")
+        self.desk.save("certs", {"on": True})
+        one = lambda i, by: (200, json.dumps([{"id": i, "issuer": {"friendly_name": by}, "dns_names": ["www.ours.example"]}]).encode(), {})      # noqa: E731
+        self.answer = [one("1", "Let's Encrypt"), one("2", "ZeroSSL"), (200, b"[]", {}), one("3", "Let's Encrypt"), one("4", "Somebody Else")]
+        for i in range(3):
+            self.assertEqual(self.desk.certs_step(now + i), "ours.example")
+        self.assertIn("after=2", self.sent[-1][1])
+        self.assertIsNone(self.desk.certs_step(now + 600), "once a day after the first round")
+        view = lambda t: [x["by"] for x in self._view(["www.ours.example"], t)]      # noqa: E731
+        self.desk.certs_step(now + 90000)
+        self.assertEqual(view(now + 90000), [])
+        self.desk.certs_step(now + 180000)
+        self.assertEqual(view(now + 180001), ["Somebody Else"])
+        self.assertEqual(self._view(["other.example"], now + 180001), [], "a client is told about its own")
+
+    def _view(self, doms, t):
+        with self.store.conn() as c:
+            return self.desk.certs_view(c, doms, t)["news"]
 
 
 class WazuhConnector(unittest.TestCase):

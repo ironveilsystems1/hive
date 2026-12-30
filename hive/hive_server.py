@@ -47,7 +47,8 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import library  # noqa: E402 -- beside this file, standard library only
-import linkcheck  # noqa: E402
+import linkcheck
+import lookup  # noqa: E402
 DEFAULTS = {
     "LISTEN_ADDR": "0.0.0.0",
     "LISTEN_PORT": "8443",
@@ -146,6 +147,16 @@ CREATE TABLE IF NOT EXISTS wazuh (
 CREATE TABLE IF NOT EXISTS outside (          -- 2.12: the site as an outside checker sees it
   node TEXT PRIMARY KEY, received_at INTEGER NOT NULL, body TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS lookups (          -- 2.13: what was found about an address
+  host TEXT NOT NULL, service TEXT NOT NULL, at INTEGER NOT NULL, by TEXT, url TEXT, body TEXT NOT NULL,
+  PRIMARY KEY (host, service));
+CREATE TABLE IF NOT EXISTS lookup_use (
+  service TEXT NOT NULL, period TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (service, period));
+CREATE TABLE IF NOT EXISTS node_names (       -- 2.14: what people call a site here
+  node TEXT PRIMARY KEY, label TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS phish_hits (domain TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS certs (
+  domain TEXT PRIMARY KEY, at INTEGER NOT NULL, after TEXT, ready INTEGER NOT NULL, issuers TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS links_inventory (
   node TEXT PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS linkcheck (
@@ -748,6 +759,7 @@ def node_links(c, node, cfg, now, checks=None):
     except ValueError:
         doms = []
     res["domains"] = len(doms)
+    phish = {r["domain"] for r in c.execute("SELECT domain FROM phish_hits")}
     for d in doms:
         row = checks.get(d["domain"]) if checks is not None else \
             c.execute("SELECT * FROM linkcheck WHERE domain=?", (d["domain"],)).fetchone()
@@ -761,6 +773,8 @@ def node_links(c, node, cfg, now, checks=None):
         except ValueError:
             continue
         lvl, why = linkcheck.verdict(last, d.get("linked_by", 0), base)
+        if d["domain"] in phish:       # 2.13. "look", not "bad": such lists are wrong now and then
+            lvl, why = ("bad" if lvl == "bad" else "look"), why + ["on the list of phishing sites that are up now (Phishing.Database)"]
         if lvl in ("bad", "look"):
             res[lvl].append({"domain": d["domain"], "text": d.get("text", ""), "where": d.get("where", ""),
                              "url": d.get("url", ""), "reasons": why, "title": last.get("title", ""),
@@ -1019,6 +1033,7 @@ class Hive:
             self.compliance = json.load(fh)
         self.wazuh = Wazuh(cfg, self.store)
         self.links = LinkWorker(cfg, self.store)
+        self.desk = lookup.Desk(cfg, self.store)
         self.fails = {}   # ip -> [count, first_at]
         self.fails_lock = threading.Lock()
         self.refused_minute, self.refused = 0, set()
@@ -1063,6 +1078,7 @@ class Hive:
             c.execute("DELETE FROM sessions WHERE expires < ?", (int(time.time()),))
             c.execute("DELETE FROM attacks WHERE at < ?", (int(time.time()) - int(self.cfg["ATTACK_DAYS"]) * 86400,))
             c.execute("DELETE FROM library_log WHERE at < ?", (cut,))
+            c.execute("DELETE FROM lookups WHERE at < ?", (int(time.time()) - 90 * 86400,))
             c.execute("DELETE FROM days WHERE day < ?", (cut // 86400,))
             c.execute("DELETE FROM intake WHERE day < ?", (int(time.time()) // 86400 - 7,))
             c.execute("DELETE FROM audit WHERE action='ingest-refused' AND at < ?", (cut,))
@@ -1137,6 +1153,7 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "application/javascript; charset=utf-8"),
           "/map.js": ("map.js", "application/javascript; charset=utf-8"),
           "/pages.js": ("pages.js", "application/javascript; charset=utf-8"),
+          "/lookup.js": ("lookup.js", "application/javascript; charset=utf-8"),
           "/report.js": ("report.js", "application/javascript; charset=utf-8"),
           "/attacks.js": ("attacks.js", "application/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8"),
@@ -1228,6 +1245,42 @@ def make_handler(hive):
         def _nodes(c, scope):
             return [n for n in c.execute("SELECT * FROM nodes WHERE revoked=0 ORDER BY client, name").fetchall()
                     if scope is None or n["name"] in scope]
+
+        @staticmethod
+        def _labels(c):
+            """{node: the name an administrator gave it}. For the eye only: a VM is
+            known by its node name everywhere else, and in every address."""
+            return {r["node"]: r["label"] for r in c.execute("SELECT node, label FROM node_names")}
+
+        def node_name(self):
+            me, ip = self._session(), self._ip()
+            if not me:
+                return self._send(401, {"error": "login required"})
+            if self._role(me) != "admin":
+                return self._send(403, {"error": "administrators only"})
+            d = self._json()
+            node, label = str(d.get("node", "")), d.get("label", "")
+            if not isinstance(label, str) or len(label) > 400:
+                return self._send(400, {"error": "a name of up to 60 characters"})
+            label = "".join(ch if ch.isprintable() else " " for ch in label)
+            label = " ".join(label.split())
+            if len(label) > 60:
+                return self._send(400, {"error": "a name of up to 60 characters"})
+            with hive.store.lock, hive.store.conn() as c:
+                names = [r["name"] for r in c.execute("SELECT name FROM nodes WHERE revoked=0")]
+                if node not in names:
+                    return self._send(404, {"error": "no such node"})
+                # Two sites that read the same are worse than one with an odd name.
+                taken = {v.casefold() for k, v in self._labels(c).items() if k != node and k in names} | {n.casefold() for n in names if n != node}
+                if label and label.casefold() in taken:
+                    return self._send(409, {"error": "another site is called that"})
+                if label and label != node:
+                    c.execute("INSERT OR REPLACE INTO node_names VALUES (?,?)", (node, label))
+                else:
+                    label = ""
+                    c.execute("DELETE FROM node_names WHERE node=?", (node,))
+            hive.store.audit(me, "node-name", "%s: %s" % (node, label or "its own name again"), ip)
+            return self._send(200, {"node": node, "label": label})
 
         def _domains(self, c):
             """{node: its domain}, as its last report says."""
@@ -1330,6 +1383,15 @@ def make_handler(hive):
                 return self._send(200, self.vulns(now, scope))
             if path == "/api/v1/outside":
                 return self._send(200, self.outside(now, scope))
+            if path == "/api/v1/lookup":
+                return self.lookup_page(user, now, "")
+            m = re.fullmatch(r"/api/v1/lookup/(scan|shot)/([0-9a-f-]{36})", path)
+            if m:
+                return self.lookup_scan(m.group(1), m.group(2))
+            if path == "/api/v1/services":
+                if self._role(user) != "admin":
+                    return self._send(403, {"error": "administrators only"})
+                return self._send(200, {"enabled": hive.desk.enabled, "services": hive.desk.states(now, True), "status": hive.desk.status})
             if path == "/api/v1/monthly":
                 return self.monthly(now, q, scope)
             if path == "/api/v1/audit.csv":
@@ -1357,10 +1419,10 @@ def make_handler(hive):
             stale = int(cfg["STALE_MINUTES"])
             out = []
             with hive.store.conn() as c:
-                checks = {r["domain"]: r for r in c.execute("SELECT * FROM linkcheck")}
+                checks, labels = {r["domain"]: r for r in c.execute("SELECT * FROM linkcheck")}, self._labels(c)
                 for n in self._nodes(c, scope):
                     r = hive.latest(c, n["name"])
-                    item = {"node": n["name"], "client": n["client"]}
+                    item = {"node": n["name"], "label": labels.get(n["name"], ""), "client": n["client"]}
                     if r:
                         wz = c.execute("SELECT * FROM wazuh WHERE node=?", (n["name"],)).fetchone()
                         rep = with_hive_facts(json.loads(r["body"]), wz, now, int(cfg["WAZUH_POLL_MINUTES"]),
@@ -1561,7 +1623,7 @@ def make_handler(hive):
                 for n in nodes:
                     r = hive.latest(c, n["name"])
                     rows = c.execute("SELECT * FROM days WHERE node=? AND day>=? AND day<=? ORDER BY day", (n["name"], d0, d1)).fetchall()
-                    x = {"node": n["name"], "client": n["client"], "domain": doms[n["name"]], "attacks": per.get(doms[n["name"]], 0) if doms[n["name"]] else 0,
+                    x = {"node": n["name"], "label": self._labels(c).get(n["name"], ""), "client": n["client"], "domain": doms[n["name"]], "attacks": per.get(doms[n["name"]], 0) if doms[n["name"]] else 0,
                          "days": [[d["day"], d["worst"], d["n"]] for d in rows], "malware": max([d["malware"] for d in rows] or [0])}
                     if rows:
                         x["first"], x["last"] = [rows[0]["crit"], rows[0]["high"]], [rows[-1]["crit"], rows[-1]["high"]]
@@ -1604,14 +1666,15 @@ def make_handler(hive):
             """Every known flaw on every site, from each VM's last report."""
             rows, sites = [], []
             with hive.store.conn() as c:
+                labels = self._labels(c)
                 for n in self._nodes(c, scope):
                     r = hive.latest(c, n["name"])
                     if not r:
-                        sites.append({"node": n["name"], "client": n["client"], "domain": "", "at": 0, "result": "never"})
+                        sites.append({"node": n["name"], "label": labels.get(n["name"], ""), "client": n["client"], "domain": "", "at": 0, "result": "never"})
                         continue
                     rep = json.loads(r["body"])
                     v, hst = rep.get("vulns") or {}, rep.get("host") or {}
-                    sites.append({"node": n["name"], "client": n["client"], "domain": _s(rep.get("domain"), 120),
+                    sites.append({"node": n["name"], "label": labels.get(n["name"], ""), "client": n["client"], "domain": _s(rep.get("domain"), 120),
                                   "at": v.get("at") or 0, "result": v.get("result", "unknown"), "host_at": hst.get("at") or 0,
                                   "host_result": _s(hst.get("result"), 120)})
                     for f in v.get("findings") or []:
@@ -1640,6 +1703,7 @@ def make_handler(hive):
             sent once, with the sites it is on, as the flaws are."""
             once, sites = {}, []
             with hive.store.conn() as c:
+                labels = self._labels(c)
                 for n in self._nodes(c, scope):
                     r = c.execute("SELECT body FROM outside WHERE node=?", (n["name"],)).fetchone()
                     o = json.loads(r["body"]) if r else {"at": 0, "host": "", "items": []}
@@ -1654,8 +1718,118 @@ def make_handler(hive):
                     if not dom:
                         l = hive.latest(c, n["name"])
                         dom = _s(json.loads(l["body"]).get("domain"), 253) if l else ""
-                    sites.append(dict(k, node=n["name"], client=n["client"], domain=dom, at=o["at"]))
-            return {"now": int(now), "sites": sites, "points": list(once.values())}
+                    sites.append(dict(k, node=n["name"], label=labels.get(n["name"], ""), client=n["client"], domain=dom, at=o["at"]))
+                certs = hive.desk.certs_view(c, [s["domain"] for s in sites], now)
+            return {"now": int(now), "sites": sites, "points": list(once.values()), "certs": certs}
+
+        # ── Look into it (2.13) ──────────────────────────────────────────
+        # Anybody but a client's account may look and use what is our own; asking
+        # somebody else costs quota, perhaps money, and is for administrators.
+        def lookup_page(self, user, now, text):
+            res = {"enabled": hive.desk.enabled, "admin": self._role(user) == "admin", "services": hive.desk.states(now),
+                   "list": {k: hive.desk.status[k] for k in ("phish_at", "phish_error")}}
+            if not text:
+                with hive.store.conn() as c:
+                    res["recent"] = [dict(r) for r in c.execute("SELECT host, MAX(at) AS at, COUNT(*) AS n FROM lookups GROUP BY host ORDER BY 2 DESC LIMIT 12")]
+                return self._send(200, res)
+            try:
+                t = lookup.target(text)
+            except lookup.Refused as e:
+                return self._send(400, {"error": str(e)})
+            res["target"] = t
+            with hive.store.conn() as c:
+                res["found"] = {r["service"]: {"at": r["at"], "by": r["by"], "url": r["url"], "body": json.loads(r["body"])}
+                                for r in c.execute("SELECT * FROM lookups WHERE host=?", (t["host"],))}
+                on = []
+                if t["kind"] == "domain":
+                    for inv in c.execute("SELECT l.node, l.body FROM links_inventory l JOIN nodes n ON n.name=l.node WHERE n.revoked=0"):
+                        for d in json.loads(inv["body"]):
+                            if linkcheck.registrable(d["domain"]) == t["domain"]:
+                                on.append({"node": inv["node"], "label": self._labels(c).get(inv["node"], ""), "domain": d["domain"], "where": d.get("where", ""), "text": d.get("text", "")})
+                else:
+                    r = c.execute("SELECT COUNT(*) n, MIN(at) a, MAX(at) z FROM attacks WHERE ip=?", (t["host"],)).fetchone()
+                    if r["n"]:
+                        res["attacks"] = {"n": r["n"], "first": r["a"], "last": r["z"], "what": [x["what"] for x in c.execute(
+                            "SELECT what, COUNT(*) n FROM attacks WHERE ip=? GROUP BY what ORDER BY n DESC LIMIT 5", (t["host"],))],
+                            "sites": [x["site"] for x in c.execute("SELECT DISTINCT site FROM attacks WHERE ip=? AND site<>'' LIMIT 20", (t["host"],))]}
+                res["ours"] = on[:50]
+            return self._send(200, res)
+
+        def lookup_ask(self, sid):
+            me, ip, now = self._session(), self._ip(), time.time()
+            if not me:
+                return self._send(401, {"error": "login required"})
+            role = self._role(me)
+            if sid == "read" and self._scope(me) is None:      # a POST: a whole link can carry a token, and addresses are logged
+                return self.lookup_page(me, now, self._json(8192).get("d"))
+            if self._scope(me) is not None or (sid != "own" and role != "admin"):
+                return self._send(403, {"error": "for administrators" if sid != "own" else "not for this account"})
+            if sid != "own" and sid not in lookup.SERVICES:
+                return self._send(404, {"error": "not found"})
+            if not hive.desk.enabled:
+                return self._send(409, {"error": "off: LINKCHECK=1 in hive.conf lets the Hive ask the internet"})
+            try:
+                t = lookup.target(self._json(8192).get("d"))
+                if sid != "own" and t["kind"] not in lookup.SERVICES[sid]["kinds"]:
+                    raise lookup.Refused("%s does not know this kind of address" % lookup.SERVICES[sid]["name"])
+                body = hive.desk.own(t) if sid == "own" else hive.desk.query(sid, t, now)
+            except lookup.Refused as e:
+                return self._send(409, {"error": str(e)})
+            self._keep(t["host"], sid, me, t["url"], body)
+            if sid != "own":        # what left this server, and by whom
+                hive.store.audit(me, "lookup", "%s: %s" % (lookup.SERVICES[sid]["name"], t["url"][:300]), ip)
+            return self._send(200, {"at": int(now), "by": me, "url": t["url"], "body": body, "services": hive.desk.states(now)})
+
+        def _keep(self, host, sid, me, url, body):
+            with hive.store.lock, hive.store.conn() as c:
+                c.execute("INSERT OR REPLACE INTO lookups VALUES (?,?,?,?,?,?)", (host, sid, int(time.time()), me, url, json.dumps(body)))
+
+        def lookup_scan(self, what, uid):
+            """Only a scan that was asked for here: this is no way to fetch others."""
+            with hive.store.conn() as c:
+                row = next((r for r in c.execute("SELECT * FROM lookups WHERE service='urlscan' AND body LIKE ?", ("%" + uid + "%",))
+                            if json.loads(r["body"]).get("uuid") == uid), None)
+            if not row:
+                return self._send(404, {"error": "not found"})
+            try:
+                if what == "shot":
+                    png = hive.desk.urlscan_shot(uid)
+                    return self._send(200, png, "image/png") if png else self._send(404, {"error": "no picture"})
+                body = json.loads(row["body"])
+                if body.get("wait"):
+                    try:
+                        done = hive.desk.urlscan_result(uid)
+                    except (AttributeError, TypeError, ValueError):
+                        done = {"bad": False, "line": "urlscan.io answered something the Hive does not understand"}
+                    if done is None:
+                        return self._send(200, {"wait": True})
+                    body = done
+                    self._keep(row["host"], "urlscan", row["by"], row["url"], body)
+            except lookup.Refused as e:
+                return self._send(409, {"error": str(e)})
+            return self._send(200, {"at": row["at"], "by": row["by"], "url": row["url"], "body": body})
+
+        def services_write(self, sid):
+            me, ip = self._session(), self._ip()
+            if not me:
+                return self._send(401, {"error": "login required"})
+            if self._role(me) != "admin":
+                hive.store.audit(me, "services-refused", sid[:40], ip)
+                return self._send(403, {"error": "administrators only"})
+            if sid not in lookup.SERVICES:
+                return self._send(404, {"error": "not found"})
+            d = self._json(8192)
+            if not self._ticket_ok(me):
+                return self._send(403, {"error": "a fresh authenticator code is needed"})
+            try:
+                cur = hive.desk.save(sid, d)
+            except lookup.Refused as e:
+                return self._send(400, {"error": str(e)})
+            s = lookup.SERVICES[sid]
+            hive.store.audit(me, "service-set", "%s: %s%s%s" % (s["name"], "on" if cur["on"] else "off",
+                             (", may cost up to $%d a month" % cur["max"] if s["price"] else ", paid plan of %d a %s" % (cur["max"], s["period"])) if cur["paid"] else ", free only",
+                             ", new key" if d.get("key") else ", key removed" if d.get("forget") is True else ""), ip)
+            return self._send(200, {"services": hive.desk.states(time.time(), True)})
 
         # The library, as the people see it.
         def library(self, now):
@@ -1811,7 +1985,7 @@ def make_handler(hive):
                     if client is not None and n["client"] != client:
                         continue
                     r = hive.latest(c, n["name"])
-                    col = {"node": n["name"], "client": n["client"]}
+                    col = {"node": n["name"], "label": self._labels(c).get(n["name"], ""), "client": n["client"]}
                     if r:
                         wz = c.execute("SELECT * FROM wazuh WHERE node=?", (n["name"],)).fetchone()
                         rep = with_hive_facts(json.loads(r["body"]), wz, now, int(cfg["WAZUH_POLL_MINUTES"]))
@@ -1845,8 +2019,9 @@ def make_handler(hive):
                 wz = c.execute("SELECT * FROM wazuh WHERE node=?", (name,)).fetchone()
                 links = node_links(c, name, cfg, now)
                 outs = c.execute("SELECT body FROM outside WHERE node=?", (name,)).fetchone()
+                label = self._labels(c).get(name, "")
             if not r:
-                return self._send(200, {"node": name, "client": n["client"], "state": "never"})
+                return self._send(200, {"node": name, "label": label, "client": n["client"], "state": "never"})
             rep = with_hive_facts(json.loads(r["body"]), wz, now, int(cfg["WAZUH_POLL_MINUTES"]), links)
             # At most one point an hour, or a day for the year: 30 days of
             # 15-minute reports is 2,880 rows, and a sparkline needs 720.
@@ -1864,7 +2039,7 @@ def make_handler(hive):
                                "alerts": s["crowdsec"]["alerts_24h"] or 0,
                                "disk": (old.get("health") or {}).get("disk_used_pct", 0)})
             return self._send(200, {
-                "node": name, "client": n["client"], "received_at": r["received_at"],
+                "node": name, "label": label, "client": n["client"], "received_at": r["received_at"],
                 "source_ip": r["source_ip"] if full else None,
                 "summary": summarise(rep, r["received_at"], now, int(cfg["STALE_MINUTES"])),
                 "report": rep, "compliance": evaluate(hive.compliance, rep, now),
@@ -1898,6 +2073,12 @@ def make_handler(hive):
                 return self.account_setup(path.endswith("finish"))
             if path.startswith("/api/v1/users/"):
                 return self.users_write(path[len("/api/v1/users/"):])
+            if path == "/api/v1/node-name":
+                return self.node_name()
+            if path.startswith("/api/v1/lookup/"):
+                return self.lookup_ask(path[len("/api/v1/lookup/"):])
+            if path.startswith("/api/v1/services/"):
+                return self.services_write(path[len("/api/v1/services/"):])
             if path.startswith("/api/v1/library/"):
                 return self.library_write(path[len("/api/v1/library/"):])
             return self._send(404, {"error": "not found"})
@@ -2264,6 +2445,7 @@ def main(argv):
         threading.Thread(target=hive.wazuh.run, daemon=True).start()
     if cfg["LINKCHECK"] == "1":
         threading.Thread(target=hive.links.run, daemon=True).start()
+        threading.Thread(target=hive.desk.run, daemon=True).start()
 
     def pruner():
         while True:
