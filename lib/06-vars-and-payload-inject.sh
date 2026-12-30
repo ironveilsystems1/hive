@@ -58,13 +58,14 @@ HIVELAUNCH
   return 0
 fi
 
-# ── A box (2.18): the same, with boxes/ ──────────────────────────────────────
-[[ -r "${REPO_DIR}/boxes/install-${WASP_ROLE}.sh" ]] || msg_error "boxes/install-${WASP_ROLE}.sh not found under ${REPO_DIR} — incomplete release."
+# ── A box (2.18): the same, with lib/boxes/ ──────────────────────────────────────
+[[ -r "${REPO_DIR}/lib/boxes/install-${WASP_ROLE}.sh" ]] || msg_error "lib/boxes/install-${WASP_ROLE}.sh not found under ${REPO_DIR} — incomplete release."
 _REL="$MNT/root/wasp-box-release"
-mkdir -p "$_REL"
-cp -a "${REPO_DIR}/boxes" "${REPO_DIR}/install.sh" "$_REL/"
+mkdir -p "$_REL/lib"
+cp -a "${REPO_DIR}/lib/boxes" "$_REL/lib/"
+cp -a "${REPO_DIR}/install.sh" "$_REL/"
 for _f in MANIFEST.sha256 MANIFEST.sha256.minisig; do [[ -f "${REPO_DIR}/$_f" ]] && cp -a "${REPO_DIR}/$_f" "$_REL/"; done
-rm -rf "$_REL/boxes/__pycache__"
+rm -rf "$_REL/lib/boxes/__pycache__"
 chmod -R go-w "$_REL"
 _HARGS="--name $(_vars_q "$HIVE_NAME") --admin-cidr $(_vars_q "$HIVE_DASHBOARD_CIDR")"
 [[ -n "$SSH_CIDR" ]] && _HARGS="${_HARGS} --ssh-cidr $(_vars_q "$SSH_CIDR")"
@@ -80,10 +81,10 @@ mkdir -p "$MNT/etc/local.d" "$MNT/etc/runlevels/default"
 cat > "$MNT/etc/local.d/01-wasp-box.start" << BOXLAUNCH
 #!/bin/sh
 # First boot (written by install.sh). Removes itself once it succeeds.
-if sh /root/wasp-box-release/boxes/install-${WASP_ROLE}.sh ${_HARGS} >> /var/log/wasp-box-install.log 2>&1; then
+if sh /root/wasp-box-release/lib/boxes/install-${WASP_ROLE}.sh ${_HARGS} >> /var/log/wasp-box-install.log 2>&1; then
   rm -f /etc/local.d/01-wasp-box.start
 fi
 BOXLAUNCH
 chmod +x "$MNT/etc/local.d/01-wasp-box.start"
-msg_ok "Release staged; boxes/install-${WASP_ROLE}.sh runs on first boot"
+msg_ok "Release staged; lib/boxes/install-${WASP_ROLE}.sh runs on first boot"
 unset _REL _HARGS _f

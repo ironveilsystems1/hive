@@ -2,7 +2,7 @@
 # install-stats.sh: a VM that counts visitors, with Umami. Run by install.sh on
 # the first boot, or by hand:
 #
-#   doas sh boxes/install-stats.sh --name stats.example.com --proxy-ip 10.0.0.5 \
+#   doas sh lib/boxes/install-stats.sh --name stats.example.com --proxy-ip 10.0.0.5 \
 #        --admin-cidr 10.0.9.0/24 --hive-ip 10.0.8.10 [--ssh-cidr L] [--unverified]
 #
 #   --name        the public name; your website proxy sends it to port 8443 here

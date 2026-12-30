@@ -9,7 +9,7 @@
 clear
 # ── What is being built ──────────────────────────────────────────────────────
 # A WASP Hive: the fleet console WASP VMs report to (docs/HIVE.md).
-# Or one of the two boxes beside it (2.18, boxes/): each its own VM, so that the
+# Or one of the two boxes beside it (2.18, lib/boxes/): each its own VM, so that the
 # Hive takes no traffic from the internet and holds no key to a site.
 if [[ -z "${WASP_ROLE:-}" ]]; then
   echo "  What is this VM for?"

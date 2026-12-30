@@ -11,7 +11,7 @@ unsigned for exactly that reason — `.cnf` was not in the list. A modified
 MariaDB config could weaken the database (bind address, local-infile, TLS
 settings) and every signature check would still pass.
 
-In WASP-Hive the manifest covers install.sh and everything under lib/, hive/ and boxes/
+In WASP-Hive the manifest covers install.sh and everything under lib/ and hive/
 with no extension filter: the set install.sh runs on the Proxmox host and
 copies onto the VM. install-hive.sh refuses to install a Hive whose files the
 signed manifest does not cover.
@@ -21,7 +21,7 @@ cover all of it.
 """
 import os, sys, hashlib
 
-SIGNED_ROOTS = ['lib', 'hive', 'boxes']
+SIGNED_ROOTS = ['lib', 'hive']
 SIGNED_FILES = ['install.sh']
 MANIFEST = 'MANIFEST.sha256'
 
@@ -54,7 +54,7 @@ if missing:
     for m in missing:
         print(f"  {m}")
     print("\n  These are copied onto the VM but not covered by the signature.")
-    print("  Re-sign with a manifest built from ALL files under lib/, hive/ and boxes/,")
+    print("  Re-sign with a manifest built from ALL files under lib/ and hive/,")
     print("  not from an extension allowlist.")
     sys.exit(1)
 if extra:

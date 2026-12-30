@@ -1,7 +1,7 @@
 # common.sh: what install-stats.sh and install-gate.sh share. Read, not run.
 # BOX is the name (stats, gate). POSIX sh: BusyBox runs it.
 HERE=$(cd "$(dirname "$0")" && pwd)
-REL=$(cd "$HERE/.." && pwd)
+REL=$(cd "$HERE/../.." && pwd)
 OPT=/opt/wasp-$BOX
 ETC=/etc/wasp-$BOX
 DATA=/var/lib/wasp-$BOX
@@ -63,11 +63,11 @@ box_verify() {
   _key=${PUBKEY_ARG:-$(sed -n 's/^WASP_PUBKEY="\${WASP_PUBKEY:-\([^}]*\)}".*/\1/p' "$REL/install.sh" 2>/dev/null | head -1)}
   if [ -r "$REL/MANIFEST.sha256" ] && [ -r "$REL/MANIFEST.sha256.minisig" ] && [ -n "$_key" ]; then
     minisign -Vqm "$REL/MANIFEST.sha256" -P "$_key" || die "RELEASE SIGNATURE INVALID. Not installing."
-    ( cd "$REL" && grep '  boxes/' MANIFEST.sha256 | sha256sum -c >/dev/null 2>&1 ) || die "boxes/ does not match the signed manifest. Not installing."
+    ( cd "$REL" && grep '  lib/boxes/' MANIFEST.sha256 | sha256sum -c >/dev/null 2>&1 ) || die "lib/boxes/ does not match the signed manifest. Not installing."
     for _f in "$HERE"/*; do
-      grep -q "  boxes/${_f##*/}\$" "$REL/MANIFEST.sha256" || die "boxes/${_f##*/} is not in the signed manifest. Not installing."
+      grep -q "  lib/boxes/${_f##*/}\$" "$REL/MANIFEST.sha256" || die "lib/boxes/${_f##*/} is not in the signed manifest. Not installing."
     done
-    say "✔ Release signature and boxes/ verified."
+    say "✔ Release signature and lib/boxes/ verified."
   elif [ "$UNVERIFIED" = 1 ]; then say "WARNING: installing an UNVERIFIED build (--unverified)."
   else die "No signed manifest beside this script. Use a signed release, or --unverified for a test."; fi
 }

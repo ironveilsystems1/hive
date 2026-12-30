@@ -2,7 +2,7 @@
 # install-gate.sh: a VM with Warpgate, the one door to your sites' SSH. Run by
 # install.sh on the first boot, or by hand:
 #
-#   doas sh boxes/install-gate.sh --name gate.example.com --admin-cidr 100.64.0.0/10 \
+#   doas sh lib/boxes/install-gate.sh --name gate.example.com --admin-cidr 100.64.0.0/10 \
 #        --site-cidr 10.0.1.10,10.0.2.10 [--ssh-cidr L] [--unverified]
 #
 #   --admin-cidr  who may reach Warpgate: 443 for its pages, 2222 for SSH

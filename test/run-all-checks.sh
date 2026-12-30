@@ -11,14 +11,14 @@ cd "$REPO" || exit 1
 fail=0
 _run() { echo ""; echo "━━ $*"; "$@" || { echo "  ✗ $* failed"; fail=1; }; }
 
-for f in install.sh lib/*.sh hive/install-hive.sh boxes/*.sh test/*.sh; do
+for f in install.sh lib/*.sh hive/install-hive.sh lib/boxes/*.sh test/*.sh; do
   bash -n "$f" || { echo "  ✗ syntax: $f"; fail=1; }
 done
 BB="${BUSYBOX:-$(command -v busybox 2>/dev/null || true)}"
 if [ -n "$BB" ]; then
-  for f in hive/install-hive.sh boxes/*.sh; do "$BB" sh -n "$f" || { echo "  ✗ BusyBox sh: $f"; fail=1; }; done
+  for f in hive/install-hive.sh lib/boxes/*.sh; do "$BB" sh -n "$f" || { echo "  ✗ BusyBox sh: $f"; fail=1; }; done
 fi
-python3 -B -c "import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]" hive/*.py boxes/*.py || fail=1
+python3 -B -c "import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]" hive/*.py lib/boxes/*.py || fail=1
 rm -rf hive/__pycache__
 
 for c in test/check-*.py; do _run python3 "$c"; done

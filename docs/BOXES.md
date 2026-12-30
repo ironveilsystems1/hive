@@ -12,7 +12,7 @@ Hive's VM on purpose. The Hive takes no traffic from the internet and holds no k
 | If it is broken into | Page counts, which are not secret. It has no way on from there | **Every site you added to it** |
 
 The programs run in containers without root, under a user without a shell or a password. A container has no privileges, cannot get new ones, and
-can write only to its own data. The images are named by fingerprint in `boxes/images.env`, which the release signature covers: a changed image is
+can write only to its own data. The images are named by fingerprint in `lib/boxes/images.env`, which the release signature covers: a changed image is
 refused. A new version of a program comes with a new release, not by itself.
 
 ## Visitor counter
@@ -85,8 +85,8 @@ gateway is down or must be switched off, you need it.
 Run the installer of the box again to change an answer or to install a new release. Data, passwords and answers are kept:
 
 ```
-doas sh boxes/install-stats.sh --hive-ip 10.0.8.10
-doas sh boxes/install-gate.sh --site-cidr 10.0.1.10,10.0.2.10,10.0.3.10
+doas sh lib/boxes/install-stats.sh --hive-ip 10.0.8.10
+doas sh lib/boxes/install-gate.sh --site-cidr 10.0.1.10,10.0.2.10,10.0.3.10
 ```
 
 Put both VMs into a Proxmox backup job. To remove one, delete its VM; for the gateway, take its line out of `authorized_keys` on each site first.

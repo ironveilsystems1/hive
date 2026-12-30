@@ -19,4 +19,4 @@ comment. The file holds small libraries of its own, also under the MIT licence.
 
 **Maps**: Natural Earth (world) and the U.S. Census Bureau (states), both public domain.
 
-**Umami, Postgres and Warpgate** are not in this repository. `install.sh` fetches their official images, named by fingerprint in `boxes/images.env`; each has its own licence.
+**Umami, Postgres and Warpgate** are not in this repository. `install.sh` fetches their official images, named by fingerprint in `lib/boxes/images.env`; each has its own licence.

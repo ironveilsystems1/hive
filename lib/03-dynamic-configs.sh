@@ -55,11 +55,11 @@ HIVENFT
 fi
 
 # ── A box (2.18) ─────────────────────────────────────────────────────────────
-# Until its installer has run nothing is open but SSH; boxes/install-*.sh writes the rest.
+# Until its installer has run nothing is open but SSH; lib/boxes/install-*.sh writes the rest.
 if [[ -n "$SSH_CIDR" ]]; then _HSSH="ip saddr { ${SSH_CIDR} } tcp dport 22 accept"; else _HSSH="tcp dport 22 accept"; fi
 NFT_CONF=$(cat <<BOXNFT
 #!/usr/sbin/nft -f
-# Written by install.sh for the first boot; boxes/install-${WASP_ROLE}.sh writes the full rules.
+# Written by install.sh for the first boot; lib/boxes/install-${WASP_ROLE}.sh writes the full rules.
 table inet box
 delete table inet box
 

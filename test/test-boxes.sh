@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# test-boxes.sh: the visitor counter and the gateway (boxes/), without a Proxmox
+# test-boxes.sh: the visitor counter and the gateway (lib/boxes/), without a Proxmox
 # host, a registry or an Alpine VM. What only a real VM shows is in docs/BOXES.md.
 set -u
-REPO="$(cd "$(dirname "$0")/.." && pwd)"; B="$REPO/boxes"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"; B="$REPO/lib/boxes"
 T=$(mktemp -d /tmp/wasp-boxes.XXXXXX) || exit 1
 _end() { for p in $(cat "$T"/*.pid 2>/dev/null); do kill "$p" 2>/dev/null; done; rm -rf "/tmp/wasp-boxes.${T##*.}"; }
 trap _end EXIT
@@ -12,7 +12,7 @@ _p() { PASS=$((PASS+1)); printf '  [PASS] %s\n' "$1"; }
 _f() { FAIL=$((FAIL+1)); printf '  [FAIL] %s\n         %s\n' "$1" "${2:-}"; }
 _is() { if [ "$2" = "$3" ]; then _p "$1"; else _f "$1" "wanted $3, got $2"; fi; }
 _in() { case "$2" in *"$3"*) _p "$1" ;; *) _f "$1" "missing: $3" ;; esac; }
-echo ""; echo "boxes/: the visitor counter and the gateway"
+echo ""; echo "lib/boxes/: the visitor counter and the gateway"
 
 # ── Arguments, and what they become in the firewall ──
 S="--name s.example.com --proxy-ip 10.1.1.1 --admin-cidr 10.2.0.0/24 --hive-ip 10.3.0.1 --ssh-cidr 10.2.0.0/24,10.9.9.9"
@@ -49,6 +49,21 @@ for r in stats gate; do
 done
 ! grep -qE -- '--privileged|--network host|--net=host|podman\.sock' "$B"/* && _p "locked down, no host network, no control over containers" || _f "a container has more than it needs" ""
 
+# ── A signed release holds them (2.19) ──
+if command -v minisign >/dev/null 2>&1; then
+  S="$T/signed"; mkdir -p "$S"; cp -r "$REPO/lib" "$REPO/hive" "$REPO/install.sh" "$S/"; find "$S" -name __pycache__ -prune -exec rm -r {} +
+  minisign -G -W -p "$T/k.pub" -s "$T/k.key" >/dev/null 2>&1; K=$(tail -1 "$T/k.pub")
+  # The set the signing tool and CI take: install.sh, lib/ and hive/. Nothing else.
+  (cd "$S" && { echo install.sh; find lib hive -type f | LC_ALL=C sort; } | xargs sha256sum > MANIFEST.sha256 && minisign -Sm MANIFEST.sha256 -s "$T/k.key" >/dev/null 2>&1 </dev/null)
+  # As lib/06 stages it on the disk: without hive/ and without the rest of lib/.
+  G="$T/staged"; mkdir -p "$G/lib"; cp -r "$S/lib/boxes" "$G/lib/"; cp "$S/install.sh" "$S"/MANIFEST.sha256* "$G/"
+  v() { sh -c 'die() { echo "DIE $*"; exit 1; }; say() { echo "$*"; }; HERE=$1/lib/boxes; REL=$1; PUBKEY_ARG=$2; UNVERIFIED=0
+      eval "$(sed -n "/^box_verify() {/,/^}/p" "$1/lib/boxes/common.sh")"; box_verify' _ "$G" "$1" 2>&1; }
+  case "$(v "$K")" in *"verified."*) _p "a release signed over lib/ and hive/ installs the boxes" ;; *) _f "signed boxes" "$(v "$K")" ;; esac
+  echo "#" >> "$G/lib/boxes/images.env"
+  case "$(v "$K")" in DIE*match*) _p "a changed file is refused" ;; *) _f "changed file" "$(v "$K")" ;; esac
+fi
+
 # ── What install.sh leaves on the disk ──
 for r in stats gate; do
   M="$T/mnt-$r"; mkdir -p "$M"
@@ -57,9 +72,9 @@ for r in stats gate; do
       if [ $3 = stats ]; then BOX_WEBSITE_DOOR=10.1.1.1; BOX_HIVE_IP=10.3.0.1; else BOX_SITE_CIDR=10.4.0.1; fi
       . "$2/lib/03-dynamic-configs.sh"; printf "%s\n" "$NFT_CONF" > "$1/n"; . "$2/lib/06-vars-and-payload-inject.sh"; echo done' _ "$M" "$REPO" "$r" 2>&1)
   L="$M/etc/local.d/01-wasp-box.start"
-  { printf '%s' "$o" | grep -q '^done$' && sh -n "$L" && [ -r "$M/root/wasp-box-release/boxes/common.sh" ]; } && _p "$r: staged for the first boot" || _f "$r: staging" "$o"
+  { printf '%s' "$o" | grep -q '^done$' && sh -n "$L" && [ -r "$M/root/wasp-box-release/lib/boxes/common.sh" ]; } && _p "$r: staged for the first boot" || _f "$r: staging" "$o"
   _is "$r: before its installer nothing but SSH is open" "$(grep -c dport "$M/n")" 1
-  a=$(sed -n "s|^if sh /root/wasp-box-release/boxes/install-$r.sh \(.*\) >> /var/log.*|\1|p" "$L")
+  a=$(sed -n "s|^if sh /root/wasp-box-release/lib/boxes/install-$r.sh \(.*\) >> /var/log.*|\1|p" "$L")
   eval "sh '$B/install-$r.sh' --rules-only $a" > "$T/r" 2>&1 && _p "$r: the answers arrive whole" || _f "$r: answers" "$(cat "$T/r")"
 done
 

@@ -3,6 +3,11 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.19 — The two boxes, signed
+
+- The files for the visitor counter and the gateway moved from `boxes/` to `lib/boxes/`. In 2.18 the signed list of files did not hold them, so
+  `install.sh` of a signed 2.18 refused to build either, as it should. The Hive itself is the same as in 2.18.
+
 ## 2.18 — A map of your visitors, and two boxes beside the Hive
 
 - **Visitors has a map** like the one for attacks: the last day, week or month as a film, the world by country or the United States by state,
