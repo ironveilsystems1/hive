@@ -18,13 +18,15 @@ you today, who is attacking, which flaws are open, and which controls are on.
 | **Fleet** | Which site needs me? Health, flaws, malware, file integrity, backups, and what is open. A site that stops reporting turns stale after 45 minutes. A few sites are tiles; many are a list of clients, the worst first, with a map of one hexagon a site |
 | **Attacks** | Who, from where, at which site, and was it blocked? A live map with each of your locations on it, a year of history, and a log you can search or download |
 | **From outside** | What sites like web-check.xyz say about each site, what to do, and whose job it is |
+| **Visitors** | Where are they, on a map that plays the last day, week or month? How many people came, which pages they saw, what they searched for on Google, and is it more or fewer than before? From your Umami and Google Search Console, if you connect them. And recordings of visitors who said yes, to watch |
 | **Flaws** | Every known flaw by site or by CVE, with the fix. What several servers share is listed once. One nobody can use there is marked, with the reason |
 | **Look up** | Is this link, domain or address bad? The registry, DNS, the page itself, a list of phishing sites and your own attack log, free. Google Web Risk, urlscan.io, abuse.ch, AbuseIPDB, VirusTotal and Cert Spotter if you add a key, and never past the free amount unless you say so |
+| **Connect**, on each site's page | How do I get into this VM? The line to type, the first time step by step, and a button to [Warpgate](https://warpgate.null.page/) if you have one. Text only: the Hive has no key |
 | **Library** | Paid themes and plugins, signed by you, that each site fetches and checks itself |
 | **Compliance** | The same evidence against CIS v8, PCI DSS, HIPAA, SOC 2 and NIST, and plainly what a site cannot show |
 | **Wazuh** | What your SIEM sees of the same machines, if you have one |
 | **Report** | A month for a client on paper: what was tried, from where, what was stopped, and how each site held up. By client, site or word; as a PDF or as numbers |
-| **Settings** | Users: administrators, viewers, and clients who see their own sites only, each with a password and an authenticator. Outside services: which may be asked, and how far |
+| **Settings** | Users: administrators, viewers, and clients who see their own sites only, each with a password and an authenticator. Outside services: which may be asked, and how far. Visitors and Connect: the accounts for the numbers, and your Warpgate |
 
 ![The fleet: clients with the worst on top, a map of one hexagon a site, and a client opened to its sites. Made-up sites](docs/hive-fleet.webp)
 
@@ -162,8 +164,8 @@ report is only what a site says about itself, and the page tells you so.
 On the Proxmox host, as root, from a signed release:
 
 ```sh
-scp wasp-hive-2.16.tar.gz root@pve:/root/     # from your workstation
-tar -xzf wasp-hive-2.16.tar.gz && cd wasp-hive-2.16
+scp wasp-hive-2.18.tar.gz root@pve:/root/     # from your workstation
+tar -xzf wasp-hive-2.18.tar.gz && cd wasp-hive-2.18
 apt install -y minisign                       # if the host lacks it
 ./install.sh
 ```
@@ -208,7 +210,7 @@ Signed with the same minisign key as WASP (`WASP_PUBKEY` in `install.sh`;
 also published at `minisign._wasp.ironveil.systems`). Check a download:
 
 ```sh
-minisign -Vm wasp-hive-2.16.tar.gz -P <key from install.sh>
+minisign -Vm wasp-hive-2.18.tar.gz -P <key from install.sh>
 ```
 
 ## Licence

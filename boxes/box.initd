@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+# A WASP box: its containers. Installed as /etc/init.d/wasp-stats or wasp-gate.
+box=${RC_SVCNAME#wasp-}
+name="WASP $box"
+description="The containers of this box, without root"
+extra_commands="logs"
+
+depend() {
+	need net
+	after firewall nftables modules
+}
+start() { ebegin "Starting $name"; "/opt/wasp-$box/run.sh" start; eend $?; }
+stop() { ebegin "Stopping $name"; "/opt/wasp-$box/run.sh" stop; eend $?; }
+logs() { "/opt/wasp-$box/run.sh" logs; }

@@ -49,6 +49,7 @@ sys.path.insert(0, HERE)
 import library  # noqa: E402 -- beside this file, standard library only
 import linkcheck
 import lookup  # noqa: E402
+import traffic  # noqa: E402
 DEFAULTS = {
     "LISTEN_ADDR": "0.0.0.0",
     "LISTEN_PORT": "8443",
@@ -1043,6 +1044,7 @@ class Hive:
         self.wazuh = Wazuh(cfg, self.store)
         self.links = LinkWorker(cfg, self.store)
         self.desk = lookup.Desk(cfg, self.store)
+        self.traffic = traffic.Traffic(cfg, self.store)
         self.fails = {}   # ip -> [count, first_at]
         self.fails_lock = threading.Lock()
         self.refused_minute, self.refused = 0, set()
@@ -1161,7 +1163,12 @@ SEC_HEADERS = {
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "application/javascript; charset=utf-8"),
           "/map.js": ("map.js", "application/javascript; charset=utf-8"),
+          "/map-us.js": ("map-us.js", "application/javascript; charset=utf-8"),
           "/pages.js": ("pages.js", "application/javascript; charset=utf-8"),
+          "/player.js": ("player.js", "application/javascript; charset=utf-8"),
+          "/player.css": ("player.css", "text/css; charset=utf-8"),
+          "/rrweb.js": ("rrweb.js", "application/javascript; charset=utf-8"),
+          "/visitors.js": ("visitors.js", "application/javascript; charset=utf-8"),
           "/lookup.js": ("lookup.js", "application/javascript; charset=utf-8"),
           "/report.js": ("report.js", "application/javascript; charset=utf-8"),
           "/attacks.js": ("attacks.js", "application/javascript; charset=utf-8"),
@@ -1209,12 +1216,10 @@ def make_handler(hive):
             elif isinstance(body, str):
                 body = body.encode()
             self.send_response(code)
-            for k, v in SEC_HEADERS.items():
+            for k, v in dict(SEC_HEADERS, **(extra or {})).items():
                 self.send_header(k, v)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            for k, v in (extra or {}).items():
-                self.send_header(k, v)
             self.end_headers()
             if body and self.command != "HEAD":
                 self.wfile.write(body)
@@ -1303,6 +1308,14 @@ def make_handler(hive):
                 out[n["name"]] = d[4:] if d.startswith("www.") else d
             return out
 
+        def _countable(self, c, scope):
+            """{node: the domain whose numbers may be shown for it}. A VM names its own
+            domain and can lie: a client's account gets none that a VM of somebody
+            else claims as well (2.17)."""
+            doms = self._domains(c)
+            theirs = {d for n, d in doms.items() if d and n not in scope} if scope is not None else ()
+            return {n: "" if d in theirs else d for n, d in doms.items() if scope is None or n in scope}
+
         def _mine(self, c, scope):
             """The attacks a scope may see, as SQL. By the site that was attacked: with one
             CrowdSec for several VMs, the VM that sent an alert need not be the one it
@@ -1375,7 +1388,7 @@ def make_handler(hive):
             scope = self._scope(user)
             # A list of what a client may ask for, not of what he may not: a page made
             # later is closed to him until somebody has thought about it.
-            if scope is not None and not re.fullmatch(r"/api/v1/(fleet|attacks|attacks/log|attacks\.csv|blocks|vulns|outside|frameworks|monthly|node/[^/]+|compliance/[^/]+)", path):
+            if scope is not None and not re.fullmatch(r"/api/v1/(fleet|attacks|attacks/log|attacks\.csv|blocks|vulns|outside|visitors(/map)?|frameworks|monthly|node/[^/]+|compliance/[^/]+)", path):
                 return self._send(403, {"error": "not for this account"})
             if path == "/api/v1/fleet":
                 return self._send(200, self.fleet(now, scope))
@@ -1392,6 +1405,19 @@ def make_handler(hive):
                 return self._send(200, self.vulns(now, scope))
             if path == "/api/v1/outside":
                 return self._send(200, self.outside(now, scope))
+            if path == "/api/v1/visitors":
+                return self._send(200, self.visitors(now, q, scope))
+            m = re.fullmatch(r"/api/v1/(replays|player)(?:/([A-Za-z0-9._-]{1,64}))?(?:/([0-9a-f-]{36}))?", path)
+            if m:
+                return self.replays(user, now, *m.groups())
+            if path == "/api/v1/visitors/map":
+                return self._send(200, self.visitor_map(now, q, scope))
+            if path == "/api/v1/ssh-config":
+                return self.ssh_config(user)
+            if path == "/api/v1/traffic":
+                if self._role(user) != "admin":
+                    return self._send(403, {"error": "administrators only"})
+                return self._send(200, hive.traffic.public())
             if path == "/api/v1/lookup":
                 return self.lookup_page(user, now, "")
             m = re.fullmatch(r"/api/v1/lookup/(scan|shot)/([0-9a-f-]{36})", path)
@@ -1417,7 +1443,7 @@ def make_handler(hive):
             m = re.fullmatch(r"/api/v1/node/([A-Za-z0-9._-]{1,64})", path)
             if m:
                 q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-                return self.node(m.group(1), now, 365 if q.get("days") == ["365"] else 30, scope)
+                return self.node(m.group(1), now, 365 if q.get("days") == ["365"] else 30, scope, user)
             m = re.fullmatch(r"/api/v1/compliance/([a-z0-9]{1,16})", path)
             if m:
                 q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -1627,13 +1653,15 @@ def make_handler(hive):
                        for k, col, m in (("countries", "cn", 250), ("kinds", "what", 60), ("networks", "net", 8))}
                 ips = [[r[0], r[1], r[2] or "", r[3]] for r in one("ip, cn, net, COUNT(*)", " GROUP BY ip ORDER BY 4 DESC, 1 LIMIT 15")]
                 per = dict(one("site, COUNT(*)", " GROUP BY 1").fetchall())
-                sites = []
+                sites, may = [], self._countable(c, scope)
                 d0, d1 = frm // 86400, (to - 1) // 86400
                 for n in nodes:
                     r = hive.latest(c, n["name"])
                     rows = c.execute("SELECT * FROM days WHERE node=? AND day>=? AND day<=? ORDER BY day", (n["name"], d0, d1)).fetchall()
                     x = {"node": n["name"], "label": self._labels(c).get(n["name"], ""), "client": n["client"], "domain": doms[n["name"]], "attacks": per.get(doms[n["name"]], 0) if doms[n["name"]] else 0,
                          "days": [[d["day"], d["worst"], d["n"]] for d in rows], "malware": max([d["malware"] for d in rows] or [0])}
+                    if may[n["name"]]:        # 2.17
+                        x["traffic"] = hive.traffic.period(c, may[n["name"]], d0, d1)
                     if rows:
                         x["first"], x["last"] = [rows[0]["crit"], rows[0]["high"]], [rows[-1]["crit"], rows[-1]["high"]]
                     if r:
@@ -1827,6 +1855,132 @@ def make_handler(hive):
             except lookup.Refused as e:
                 return self._send(409, {"error": str(e)})
             return self._send(200, {"at": row["at"], "by": row["by"], "url": row["url"], "body": body})
+
+        # ── Visitors, searches, and the way to a VM (2.17) ───────────────
+        def visitors(self, now, q, scope=None):
+            """Every site a scope may see, with its last 30 days or its year."""
+            days, sites = 365 if q.get("days") == ["365"] else 30, []
+            with hive.store.conn() as c:
+                labels, doms, may = self._labels(c), self._domains(c), self._countable(c, scope)
+                for n in self._nodes(c, scope):
+                    sites.append({"node": n["name"], "label": labels.get(n["name"], ""), "client": n["client"], "domain": doms[n["name"]],
+                                  "traffic": hive.traffic.view(c, may[n["name"]], now, days)})
+            return {"now": int(now), "days": days, "sites": sites, "umami": hive.traffic.on("umami"), "google": hive.traffic.on("google")}
+
+        def replays(self, user, now, what, node, rid):
+            """Recordings of visitors who agreed (2.18): for your own people, not for a client's
+            account. The list, one recording, and the frame that shows it."""
+            with hive.store.conn() as c:
+                labels, doms = self._labels(c), {n: d for n, d in self._countable(c, None).items() if d in hive.traffic.known and re.fullmatch(r"[a-z0-9.-]{1,253}", d)}
+            if node and node not in doms:
+                return self._send(404, {"error": "no recordings for this site"})
+            if what == "player":
+                if not node or rid:
+                    return self._send(404, {"error": "not found"})
+                # Nothing runs but the Hive's own player, nothing is sent anywhere, and pictures
+                # and styles come from the recorded site only: a stranger's page may name any.
+                site = "https://%s https://*.%s" % (doms[node], doms[node])
+                with open(os.path.join(cfg["STATIC_DIR"], "player.html"), "rb") as f:
+                    return self._send(200, f.read(), "text/html; charset=utf-8", {"Content-Security-Policy":
+                                      "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' %s; img-src data: blob: %s; font-src data: %s; media-src %s; "
+                                      "connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'" % (site, site, site, site)})
+            try:
+                if rid:
+                    ev = hive.traffic.replay(doms[node], rid)
+                    hive.store.audit(user, "replay-watched", "%s %s" % (node, rid[:8]), self._ip())
+                    return self._send(200, {"node": node, "label": labels.get(node, "") or doms[node], "events": ev})
+                out, bad = [], []
+                for n, d in sorted(doms.items(), key=lambda x: x[1])[:60]:
+                    if (node or n) != n:
+                        continue
+                    try:
+                        out += [dict(r, node=n, site=labels.get(n, "") or d) for r in hive.traffic.replays(d, now, 100 if node else 25)]
+                    except traffic.Refused as e:
+                        bad.append("%s: %s" % (d, e))
+                return self._send(200, {"now": int(now), "on": hive.traffic.on("umami"), "sites": sorted([n, labels.get(n, "") or d] for n, d in doms.items()),
+                                        "list": sorted(out, key=lambda r: -r["at"])[:200], "error": "; ".join(bad)[:300]})
+            except (traffic.Refused, RecursionError) as e:
+                return self._send(502, {"error": str(e)})
+
+        def visitor_map(self, now, q, scope=None):
+            """Where visitors were, hour by hour (2.18). Counts only; a scope sees its own sites and their location."""
+            hours = _n((q.get("hours") or ["24"])[0], 1, 744, int, 24)
+            with hive.store.conn() as c:
+                labels, spots, by = self._labels(c), places(cfg)[0], {}
+                for node, dom in self._countable(c, scope).items():
+                    if dom and dom not in by:
+                        r = hive.latest(c, node) if len(spots) > 1 else None
+                        by[dom] = [labels.get(node, "") or dom, place_of(spots, node, r["source_ip"] if r else ""), node]
+                rows = hive.traffic.places(c, sorted(by), now, hours)
+            if scope is not None:
+                seen = {x[1] for x in by.values()}
+                spots = [p if i in seen else None for i, p in enumerate(spots)]
+            names = sorted({r[5] for r in rows})
+            at, bars, cn, rg, sites, total = {d: i for i, d in enumerate(names)}, [0] * hours, {}, {}, {}, 0
+            for h_, c_, r_, _, n, d in rows:
+                i = h_ - (int(now) // 3600 - hours) - 1
+                if 0 <= i < hours:
+                    bars[i] += n
+                total += n
+                cn[c_], sites[d] = cn.get(c_, 0) + n, sites.get(d, 0) + n
+                if r_:
+                    rg[r_] = rg.get(r_, 0) + n
+            top = lambda x: sorted(([k, v] for k, v in x.items()), key=lambda y: (-y[1], y[0]))      # noqa: E731
+            return {"now": int(now), "hours": hours, "on": hive.traffic.on("umami"), "at": int(hive.traffic.map_at), "error": hive.traffic.map_error if scope is None else "",
+                    "places": [p and {k: p[k] for k in ("lat", "lon", "name")} for p in spots], "sites": [by[d] for d in names],
+                    "events": [r[:5] + [at[r[5]]] for r in rows[:6000]], "bars": bars, "total": total, "countries": top(cn), "regions": top(rg)[:60],
+                    "by_site": [[by[d][0], n] for d, n in top(sites)]}
+
+        def ssh_config(self, user):
+            with hive.store.conn() as c:
+                labels, rows = self._labels(c), []
+                for n in self._nodes(c, None):
+                    r = hive.latest(c, n["name"])
+                    rows.append((n["name"], r["source_ip"] if r else "", labels.get(n["name"], "")))
+                text = hive.traffic.ssh_config(c, rows, user)
+            hive.store.audit(user, "ssh-config", "%d sites" % len(rows), self._ip())
+            return self._send(200, text.encode(), "text/plain; charset=utf-8", {"Content-Disposition": 'attachment; filename="wasp-hive-ssh-config.txt"'})
+
+        def traffic_write(self, what):
+            """umami, google, warpgate: the accounts. node: the way to one VM. now: ask again."""
+            me, ip = self._session(), self._ip()
+            if not me:
+                return self._send(401, {"error": "login required"})
+            if self._role(me) != "admin":
+                hive.store.audit(me, "traffic-refused", what[:40], ip)
+                return self._send(403, {"error": "administrators only"})
+            d = self._json(16384)
+            if what == "now":
+                for sid in ("umami", "google"):
+                    hive.traffic.status[sid]["at"] = 0
+                hive.traffic.wake.set()
+                return self._send(200, {"ok": True})
+            if what not in ("umami", "google", "warpgate", "node"):
+                return self._send(404, {"error": "not found"})
+            # Also for the address of a VM: somebody who can change that can send
+            # an administrator to a machine of his own.
+            if not self._ticket_ok(me):
+                return self._send(403, {"error": "a fresh authenticator code is needed"})
+            try:
+                if what == "node":
+                    node = str(d.get("node", ""))
+                    with hive.store.conn() as c:
+                        if not c.execute("SELECT 1 FROM nodes WHERE name=? AND revoked=0", (node,)).fetchone():
+                            return self._send(404, {"error": "no such node"})
+                    hive.traffic.save_node(node, d)
+                    said = "%s: %s@%s port %s, in Warpgate %s" % (node, d.get("user") or "?", d.get("host") or "its own address", d.get("port") or 22, d.get("target") or node)
+                elif what == "warpgate":
+                    w = hive.traffic.save_connect(d)
+                    said = "Warpgate: %s" % (w["url"] or "none")
+                else:
+                    cur = hive.traffic.save(what, d)
+                    said = "%s: %s%s%s" % ({"umami": "Umami", "google": "Google Search Console"}[what], "on" if cur.get("on") else "off",
+                                           ", " + (cur.get("url") or cur.get("mail")) if cur.get("url") or cur.get("mail") else "",
+                                           ", account removed" if d.get("forget") is True else ", new password or key" if d.get("secret") else "")
+            except lookup.Refused as e:
+                return self._send(400, {"error": str(e)})
+            hive.store.audit(me, "connect-set" if what in ("node", "warpgate") else "service-set", said, ip)
+            return self._send(200, hive.traffic.public())
 
         def services_write(self, sid):
             me, ip = self._session(), self._ip()
@@ -2022,7 +2176,7 @@ def make_handler(hive):
                 "checks": {k: v["title"] for k, v in hive.compliance["checks"].items()},
                 "nodes": cols})
 
-        def node(self, name, now, days=30, scope=None):
+        def node(self, name, now, days=30, scope=None, user=""):
             # The same answer as for a VM that does not exist: names tell something too.
             if scope is not None and name not in scope:
                 return self._send(404, {"error": "no such node"})
@@ -2039,8 +2193,12 @@ def make_handler(hive):
                 links = node_links(c, name, cfg, now)
                 outs = c.execute("SELECT body FROM outside WHERE node=?", (name,)).fetchone()
                 label = self._labels(c).get(name, "")
+                way = hive.traffic.connect(c, name, r["source_ip"] if r else "", user) if full else None
+                seen = hive.traffic.view(c, self._countable(c, scope).get(name, ""), now, days) if r else {}
+                if full and seen.get("umami"):
+                    seen["umami"]["replays"], seen["umami"]["heat"] = name, hive.traffic.own_page(self._countable(c, scope).get(name, ""))
             if not r:
-                return self._send(200, {"node": name, "label": label, "client": n["client"], "state": "never"})
+                return self._send(200, {"node": name, "label": label, "client": n["client"], "state": "never", "connect": way})
             rep = with_hive_facts(json.loads(r["body"]), wz, now, int(cfg["WAZUH_POLL_MINUTES"]), links)
             # At most one point an hour, or a day for the year: 30 days of
             # 15-minute reports is 2,880 rows, and a sparkline needs 720.
@@ -2067,6 +2225,7 @@ def make_handler(hive):
                 "wazuh_at": wz["at"] if wz and full else None,
                 "wazuh_status": hive.wazuh.status if full else None,
                 "outside": json.loads(outs["body"]) if outs else None,
+                "connect": way, "traffic": seen,
                 "links": links, "linkcheck_status": hive.links.status})
 
         # ── POST ─────────────────────────────────────────────────────────
@@ -2098,6 +2257,8 @@ def make_handler(hive):
                 return self.lookup_ask(path[len("/api/v1/lookup/"):])
             if path.startswith("/api/v1/services/"):
                 return self.services_write(path[len("/api/v1/services/"):])
+            if path.startswith("/api/v1/traffic/"):
+                return self.traffic_write(path[len("/api/v1/traffic/"):])
             if path.startswith("/api/v1/library/"):
                 return self.library_write(path[len("/api/v1/library/"):])
             return self._send(404, {"error": "not found"})
@@ -2465,6 +2626,8 @@ def main(argv):
     if cfg["LINKCHECK"] == "1":
         threading.Thread(target=hive.links.run, daemon=True).start()
         threading.Thread(target=hive.desk.run, daemon=True).start()
+
+    threading.Thread(target=hive.traffic.run, daemon=True).start()      # asks nobody until an administrator gave an account
 
     def pruner():
         while True:

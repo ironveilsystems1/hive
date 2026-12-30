@@ -166,7 +166,7 @@ fi
 # ─ nftables ───────────────────────────────────────────────────────────────────
 echo "$NFT_CONF" > "$MNT/etc/nftables.nft"; chmod 600 "$MNT/etc/nftables.nft"
 
-msg_ok "nftables.nft injected (the Hive's ruleset)"
+msg_ok "nftables.nft injected (this VM's ruleset)"
 
 # ─ Network addressing (DHCP or static) ────────────────────────────────────────
 # Alpine's cloud image reads /etc/network/interfaces via the OpenRC "networking"

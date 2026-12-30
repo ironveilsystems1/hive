@@ -492,7 +492,7 @@ window.HIVE_PAGES = function (k) {
   var MISSING = { password: "a password", totp: "an authenticator" };
   function until(t) { return new Date(t * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); }
   // Settings: two pages behind one name in the menu (2.13).
-  function tabs(cur) { return seg([["users", "Users"], ["settings", "Outside services"]], cur, "Settings", function (v) { location.hash = "#/" + v; }); }
+  function tabs(cur) { return seg([["users", "Users"], ["settings", "Outside services"], ["accounts", "Visitors and Connect"]], cur, "Settings", function (v) { location.hash = "#/" + v; }); }
   function users(done) {
     api("/api/v1/users").then(function (d) {
       k.chrome(true, null);
@@ -604,6 +604,6 @@ window.HIVE_PAGES = function (k) {
     p1.focus();
   }
   k.num = num; k.country = country; k.short = short; k.seg = seg; k.tabs = tabs;
-  var look = window.HIVE_LOOKUP(k);
-  return { lookup: look.page, settings: look.settings, report: window.HIVE_REPORT(k), users: function () { users(); }, setup: setup, attacks: attacks, vulns: vulns, outside: outside, outsidePanel: outsidePanel, wazuh: wazuh, library: function () { libraryPage(); } };
+  var look = window.HIVE_LOOKUP(k), seen = k.visitors = window.HIVE_VISITORS(k);
+  return { visitors: seen.page, accounts: seen.accounts, trafficPanel: seen.site, connectPanel: seen.connect, lookup: look.page, settings: look.settings, report: window.HIVE_REPORT(k), users: function () { users(); }, setup: setup, attacks: attacks, vulns: vulns, outside: outside, outsidePanel: outsidePanel, wazuh: wazuh, library: function () { libraryPage(); } };
 };

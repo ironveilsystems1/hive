@@ -239,6 +239,9 @@ administrator's own authenticator.
 | Wazuh | yes | yes | no |
 | Look up: what is our own | yes | yes | no |
 | Look up: ask an outside service, and their settings | yes | no | no |
+| Visitors and searches | all sites | all sites | the sites of the clients you tick |
+| Recordings of visitors (2.18) | watch | watch | no |
+| Connect: how to get to a VM | yes, and may change it | look | no |
 | Rename a site | yes | no | no |
 | Library | add, remove | look | no |
 | Users, and the list of sign-ins | yes | no | no |
@@ -598,6 +601,74 @@ Prices and limits were read in December 2026. Theirs count.
   and whether it was about one page. What the Hive finds on a single page is shown and not kept. 2.16 removes the paths that 2.13 to 2.15 kept; backups made
   before it still have them.
 - **Keys** are in `/var/lib/wasp-hive/services.json`, readable by the Hive only, in its backup, and never shown again.
+
+## Visitors, and what they searched for (2.17)
+
+![Visitors and Found on Google, and beside them Connect. Made-up numbers](hive-visitors.webp)
+
+Both are off until an administrator gives an account under Settings, *Visitors and Connect*. The Hive asks every six hours and
+keeps one line a day for each site, for about two years. Only counts come here: no visitor, no address, no cookie.
+
+**Umami**, on a server of yours or their cloud. No Umami yet? `install.sh` makes a VM with one: [BOXES.md](BOXES.md), and only step 3 is left.
+
+1. In Umami make a team, move the websites into it, and add a user to it with the role *View only*. The Hive needs no more.
+2. On each WASP VM switch it on: `doas wasp-site.sh analytics umami <script-url> <website-id>`.
+3. In the Hive type the address, the user and the password. `http://` is accepted for a private address only, and the password
+   then crosses your network unencrypted: use `https://` where you can. A certificate that is not trusted is refused, unless you type its pin.
+
+A website in Umami is matched to a site by its domain, with or without `www`. The settings page names those that match nothing.
+
+**Google Search Console**, free.
+
+1. In Google Cloud switch on the *Search Console API*, make a service account **without any role**, and a key of the type JSON.
+2. In Search Console, for each site, add the account's e-mail address as a user with the permission *Restricted*.
+3. Paste the whole key file in the Hive. It asks Google for reading only, and talks to Google's own addresses, whatever the file says.
+
+![The visitor map, the United States by state. Made-up numbers](hive-visitor-map.webp)
+
+**The map (2.18)** needs Umami. Once in ten minutes, and every minute while somebody has the page open, the Hive asks who came in this hour and
+the last, counts the answers by state or country and by device, and drops the rest. So a mark is a visitor in one hour, drawn in the middle of
+his state or country; where in the hour he came is spread evenly. Somebody who stays from 10:50 to 11:10 is in both hours. The first time it
+fetches two days; it keeps 31.
+
+![A recording, with the pages the visitor opened. The example site of WASP's starter theme](hive-recording.webp)
+
+**Recordings (2.18)**, Visitors, *Recordings*: what a visitor who said yes did on the site, played like a film. They exist only where you
+switched them on, see [BOXES.md](BOXES.md).
+
+- **The Hive keeps none.** It asks Umami when somebody opens the page, shows it, and forgets it. Its log says who watched which.
+- **A recording is a web page made of what a stranger's browser sent**, so it is handled like one. The Hive takes out scripts, frames, forms'
+  addresses and all that could run. The player sits in a frame of its own in which nothing but the player runs, nothing can be sent
+  anywhere, and pictures and styles come from the recorded site only. Each of the two has to be enough without the other.
+- What follows a `?` in an address is cut off. It can be the key to somebody's account.
+- Pictures are those of the site today, and its fonts may look different.
+- One recording may be 24 MB at most.
+
+How to read the numbers:
+
+- **Visitors are counted for each day.** Somebody who comes on two days counts twice, so a month is higher than what Umami calls
+  unique visitors for the month. Days are those of UTC.
+- Whoever blocks Umami's script is not counted.
+- **Google is two to three days behind.** The change is worked out from as many days on both sides. Rare searches are kept back by Google.
+- Parts of a page's path that look like a token, a number or a person are cut off before they are kept.
+- **A client's account** sees its own sites. A VM names its own domain and can lie, so a client gets no numbers for a domain that
+  another client's VM claims as well.
+- The accounts are in `/var/lib/wasp-hive/traffic.json`, readable by the Hive only, in its backup, and never shown again. A stored
+  password is not sent to a new address: change the address and you type it again.
+
+## Connect: how to get to a VM (2.17)
+
+On each site's page, for administrators and viewers. It is text: the line to type, a step-by-step for the first time, and *SSH config
+for all sites*, which goes at the end of `~/.ssh/config`. **The Hive has no key, opens no connection to a VM and starts nothing on one.**
+
+The user is the name chosen when the VM was installed. The Hive does not know it: an administrator types it once. The address is the
+one the VM reports from, unless you write another. Each change needs a fresh authenticator code and is in the list of what happened,
+because who can change an address can send an administrator to a machine of his own. Compare the fingerprint the first time.
+
+**With [Warpgate](https://warpgate.null.page/)** ([BOXES.md](BOXES.md) makes a VM with it) the page has a button to it. Warpgate asks for the password and the second factor, records the
+session and keeps the keys. Type its address under Settings, and give each target there the VM's node name; if it has another name, write
+that on the site's page. The Hive has no account in Warpgate. Whoever has rights there is decided there: taking a user away from the
+Hive does not take away his rights in Warpgate.
 
 ## Attacks and blocks (2.0)
 

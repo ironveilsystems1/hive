@@ -26,10 +26,10 @@ set -e
 # ── Where this release is ────────────────────────────────────────────────────
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _WPVM_BOOTSTRAP_DIR=""   # read by lib/00-preflight.sh's cleanup() trap; nothing is fetched here
-if [[ -d "${SELF_DIR}/lib" && -d "${SELF_DIR}/hive" ]]; then
+if [[ -d "${SELF_DIR}/lib" && -d "${SELF_DIR}/hive" && -d "${SELF_DIR}/boxes" ]]; then
   REPO_DIR="$SELF_DIR"
 else
-  echo "FATAL: run install.sh from the unpacked WASP-Hive release (lib/ and hive/ beside it)." >&2
+  echo "FATAL: run install.sh from the unpacked WASP-Hive release (lib/, hive/ and boxes/ beside it)." >&2
   exit 1
 fi
 
@@ -68,12 +68,12 @@ fi
 # that is silently wrong is worse than one that carries less information.
 #
 # If a build stamp is wanted again later, generate it rather than typing it.
-WASP_RELEASE="2.16"
-WASP_VERSION="2.16"
+WASP_RELEASE="2.18"
+WASP_VERSION="2.18"
 # One line, this release only (10.45): validate-wordpress.sh prints it under
 # its header, and it used to carry every release back to 10.12. CHANGELOG.md
 # holds the history.
-WASP_VERSION_NOTE="2.16: Look up sends and keeps the site only, never a path unless you choose it; the installer copies every module"
+WASP_VERSION_NOTE="2.18: a map of your visitors, and two optional VMs beside the Hive: a visitor counter with session replay (Umami) and a recorded door to your sites (Warpgate)"
 
 # Persist a durable record that this install skipped signature verification.
 # validate-wordpress.sh and wasp-testreport.sh surface it, so an unverified
@@ -411,8 +411,8 @@ contract_preflight() {
 }
 contract_preflight
 
-# One role here: lib/ builds a WASP Hive VM.
-WASP_ROLE="hive"
+# hive, stats (visitors, with Umami) or gate (SSH, with Warpgate). Asked by lib/01 when empty.
+case "${WASP_ROLE:-}" in ''|hive|stats|gate) WASP_ROLE="${WASP_ROLE:-}" ;; *) echo "FATAL: WASP_ROLE is hive, stats or gate." >&2; exit 1 ;; esac
 LIB_DIR="${REPO_DIR}/lib"
 
 # ── Run each phase in order, in THIS shell (so every variable set by one ────

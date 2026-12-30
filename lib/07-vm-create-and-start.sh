@@ -121,8 +121,25 @@ Adding a site prints one line: run it on that site's VM.
 NOTES
 }
 
+_wasp_box_notes() {
+  cat <<NOTES
+<p align="center"><b>IronVeil Systems - WASP</b><br>${BOX_TITLE}</p>
+
+**Build** ${WASP_VERSION:-unknown} - **Alpine** ${ALPINE_VER} - **Installed** $(date '+%Y-%m-%d')
+
+| | |
+|:--|:--|
+| Its pages | https://${VM_STATIC_IP:-its-address}/ |
+| Name | ${HIVE_NAME} |
+| SSH | ${ADMIN_USER} at ${VM_STATIC_IP:-its-address} |
+| Commands | doas ${WASP_ROLE}-admin |
+| First-boot log | /var/log/wasp-box-install.log |
+| Help | [Manual](https://github.com/ironveilsystems1/hive/blob/main/docs/BOXES.md) |
+NOTES
+}
+
 _wasp_vm_notes() {
-  _wasp_hive_notes
+  if [[ "${WASP_ROLE:-hive}" == hive ]]; then _wasp_hive_notes; else _wasp_box_notes; fi
 }
 
 qm create "$VMID" \
@@ -216,6 +233,20 @@ done
 set -e
 
 # ── Summary ───────────────────────────────────────────────────────────────────
+if [[ "$WASP_ROLE" != hive ]]; then
+  echo ""
+  echo -e "  ${GN}${BLD}${BOX_TITLE}: VM ${VMID} created${CL}"
+  echo "  Resources   ${CORES} CPU · ${RAM} MB · ${DISK}"
+  echo "  Address     ${VM_IP:-see the Proxmox summary}"
+  echo "  The first boot installs it (3 to 5 minutes, most of it the download):"
+  echo "    ssh ${ADMIN_USER}@${VM_IP:-<vm-ip>}"
+  echo "    doas tail -f /var/log/wasp-box-install.log      it ends with what to do next"
+  echo ""
+  wasp_support_links
+  echo ""
+  return 0
+fi
+
 echo ""
 {
   printf "${GN}${BLD}"

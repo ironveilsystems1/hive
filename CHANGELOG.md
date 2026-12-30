@@ -3,6 +3,39 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.18 — A map of your visitors, and two boxes beside the Hive
+
+- **Visitors has a map** like the one for attacks: the last day, week or month as a film, the world by country or the United States by state,
+  and new visitors as they come. For each hour the Hive keeps how many came, from which state or country, and on a phone, a computer or a
+  tablet. No visitor, no address, no city. Clients see their own sites on it.
+- **`install.sh` can make two more VMs**, both optional: a **visitor counter** with Umami, and a **gateway** with Warpgate, one recorded door
+  to your sites' SSH. Each is a VM of its own: the Hive still takes no traffic from the internet and holds no key. [docs/BOXES.md](docs/BOXES.md)
+- **Session replay and heatmaps**, off until you switch them on for a site. A visitor is asked first and nothing is recorded without a yes
+  (WASP 10.90). What is typed is never recorded. Recordings go after 30 days.
+- **Watch the recordings in the Hive**: Visitors, *Recordings*, or the button on a site's page. Play, jump, faster, skip the pauses, and the
+  pages in it to click on. For administrators and viewers, not for a client's account, and the log says who watched which. The Hive fetches
+  a recording when somebody opens it and keeps none. It takes out whatever could run, and plays it in a frame where nothing runs,
+  nothing is sent, and pictures come from the recorded site only. Heatmaps stay in Umami.
+- The counter lets visitors reach what the counting needs and nothing else, serves the scripts itself, and its containers cannot open a
+  connection to anywhere. The gateway can open port 22 on the sites you name and nothing else. Images are named by fingerprint and run without root.
+- **The Hive can know its Umami by a pin**, so a counter inside your network needs no public certificate. No password is sent before the
+  certificate has been checked. For a counter made here it also shows version, memory and disk.
+- **Fixed: `install.sh` hung on a host with an IPv6 address and no way out over IPv6.** It notices, and uses the mirror's IPv4 address.
+
+## 2.17 — Who comes, and how to get in
+
+- **Visitors**, a new page: how many people came to each site, day by day, against the time before, which pages they saw and where
+  they came from. From Umami, your own server or their cloud. The same on each site's page.
+- **Found on Google**: what people searched for, how often they clicked and in which place the site stood. From Google Search
+  Console, with a service account that may only read. Free. Both are in the report for a client, when there are numbers.
+- **Connect**, on each site's page: the line to type to get to the VM, a step-by-step for somebody who has never used SSH, and an
+  SSH config for all sites to download. With a Warpgate it is a button to its sign-in, where the second factor and the recording are.
+- **The Hive still holds no key to any site.** Connect is text and a link. A client's account does not see it.
+- Accounts are under **Settings, Visitors and Connect**. Each change needs a fresh authenticator code, also the address of a VM:
+  who can change that can send an administrator to a machine of his own.
+- Only counts are kept: no visitor, no address, no cookie. Parts of a page's path that look like a secret are cut off.
+- A client's account gets no numbers for a domain that a VM of another client claims too.
+
 ## 2.16 — A path can hold a secret
 
 Found by an outside review of 2.14.

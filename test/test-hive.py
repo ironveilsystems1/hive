@@ -7,6 +7,7 @@ with a throwaway key for the HTTP tests.
     python3 test/test-hive.py
 """
 import calendar
+import hashlib
 import http.client
 import json, re
 import os
@@ -492,6 +493,99 @@ class Http(unittest.TestCase):
         with self.hive.store.lock, self.hive.store.conn() as c:
             c.execute("UPDATE accounts SET clients=? WHERE name='cas'", (json.dumps(clients),))
 
+    def test_recordings(self):
+        """2.18: watched by our own people only, each time noted, in a frame that can do nothing but show."""
+        now, T, rid = int(time.time()), self.hive.traffic, "8fa0ba2c-1215-5436-aae7-8df0f24be787"
+        ck = self.two_clients(now)
+        ops = {"Cookie": "hive_session=" + "p" * 40}
+        old = T.replays, T.replay, T.known
+        try:
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                c.execute("INSERT INTO sessions VALUES (?,?,?,?,?)", (hs.sha256_hex("p" * 40), "ops", now, now + 3600, ""))
+            self.grant("Client A")
+            T.known = {"a.example": "w-1"}
+            T.replays = lambda d, n, m=50: [{"id": rid, "at": now, "secs": 3, "cn": "", "device": "phone", "browser": "x", "events": 1}]
+            T.replay = lambda d, r: [{"type": 4, "timestamp": 1}]
+            for p in ("replays", "replays/a1", "replays/a1/" + rid, "player/a1"):
+                self.assertEqual((self.req("GET", "/api/v1/" + p, headers=ck)[0].status, self.req("GET", "/api/v1/" + p)[0].status), (403, 401), p)
+            d = json.loads(self.req("GET", "/api/v1/replays", headers=ops)[1])
+            self.assertEqual(([r["node"] for r in d["list"]], [s[0] for s in d["sites"]]), (["a1"], ["a1"]))
+            r, raw = self.req("GET", "/api/v1/replays/a1/" + rid, headers=ops)
+            self.assertEqual((r.status, json.loads(raw)["events"]), (200, [{"type": 4, "timestamp": 1}]))
+            with self.hive.store.conn() as c:
+                self.assertEqual([tuple(x) for x in c.execute("SELECT actor, detail FROM audit WHERE action='replay-watched'")], [("ops", "a1 8fa0ba2c")])
+            r, raw = self.req("GET", "/api/v1/player/a1", headers=ops)
+            csp = r.getheader("Content-Security-Policy")
+            self.assertEqual((r.status, len(r.headers.get_all("Content-Security-Policy"))), (200, 1))
+            for x in ("default-src 'none'", "script-src 'self';", "connect-src 'none'", "form-action 'none'", "frame-ancestors 'self'", "img-src data: blob: https://a.example https://*.a.example;"):
+                self.assertIn(x, csp)
+            self.assertNotIn(b"<script>", raw)
+            self.assertIn("frame-ancestors 'none'", self.req("GET", "/")[0].getheader("Content-Security-Policy"))
+            for p in ("player", "player/b1", "player/zz", "player/a1/" + rid, "replays/b1", "replays/b1/" + rid):
+                self.assertEqual(self.req("GET", "/api/v1/" + p, headers=ops)[0].status, 404, p)
+        finally:
+            T.replays, T.replay, T.known = old
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                c.execute("DELETE FROM sessions WHERE user='ops'")
+                c.execute("DELETE FROM audit WHERE action='replay-watched'")
+            self.forget_two_clients()
+
+    def test_visitors_and_the_way_to_a_vm(self):
+        """2.17: who sees which numbers, who may change an address, and that no secret comes back."""
+        now = int(time.time())
+        ck, T = self.two_clients(now), self.hive.traffic
+        ops = {"Cookie": "hive_session=" + "p" * 40}
+        get = lambda p, h: (lambda r: (r[0].status, r[1]))(self.req("GET", "/api/v1/" + p, headers=h))      # noqa: E731
+        try:
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                c.execute("INSERT INTO sessions VALUES (?,?,?,?,?)", (hs.sha256_hex("p" * 40), "ops", now, now + 3600, ""))
+                for d, n in (("a.example", 5), ("shop.a.example", 7), ("b.example", 90)):
+                    c.execute("INSERT INTO traffic VALUES (?,?,?,?,?,0)", (d, "umami", now // 86400, n, n * 2))
+            self.grant("Client A")
+            T._write({"umami": {"on": True, "kind": "own", "url": "https://u.example", "user": "hive", "secret": "PASS-WORD"}, "connect": {"url": "https://gate.example:8888", "ssh_port": 2222}})
+            T.save_node("a1", {"user": "adm", "host": "10.9.9.9", "port": 2200})
+            for p in ("traffic", "ssh-config"):
+                self.assertEqual(get(p, ck)[0], 403, p)
+                self.assertEqual(get(p, {})[0], 401, p)
+            mine = json.loads(get("visitors", ck)[1])["sites"]
+            self.assertEqual({s["node"]: s["traffic"]["umami"]["now"][0] for s in mine}, {"a1": 5, "a2": 7})
+            self.assertIsNone(json.loads(get("node/a1", ck)[1])["connect"], "a client is not told how to get in")
+            rep = json.loads(get("monthly?from=%d&to=%d" % (now - 86400 * 30, now), ck)[1])
+            self.assertEqual({s["node"]: s["traffic"]["umami"]["now"][:2] for s in rep["sites"]}, {"a1": [5, 10], "a2": [7, 14]})
+            # A VM of client A that says it is client B's site gets nobody's numbers.
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                c.execute("UPDATE reports SET body=replace(body, 'www.a.example', 'www.b.example') WHERE node='a1'")
+            self.assertEqual({s["node"]: s["traffic"] for s in json.loads(get("visitors", ck)[1])["sites"]}["a1"], {})
+            self.assertEqual(json.loads(get("node/a1", ck)[1])["traffic"], {})
+            full = json.loads(get("node/a1", ops)[1])["connect"]
+            self.assertEqual((full["line"], full["gate"]["line"]), ("ssh -i ~/.ssh/a1 -p 2200 adm@10.9.9.9", "ssh ops:a1@gate.example -p 2222"))
+            st, raw = get("ssh-config", ops)
+            self.assertIn(b"Host a1\n  HostName 10.9.9.9\n  User adm\n  Port 2200\n  IdentityFile ~/.ssh/a1\n", raw)
+            self.assertIn(b"# b1: nobody has said yet", raw)
+            st, raw = get("traffic", ops)
+            self.assertNotIn(b"PASS-WORD", raw)
+            self.assertTrue(json.loads(raw)["umami"]["stored"])
+            post = lambda p, b, h: self.req("POST", "/api/v1/traffic/" + p, b, h)[0].status      # noqa: E731
+            self.assertEqual([post(p, {"node": "a1"}, ops) for p in ("node", "umami", "google", "warpgate", "x")], [403, 403, 403, 403, 404], "a fresh code for each change")
+            self.assertEqual(post("node", {"node": "a1"}, ck), 403)
+            def fresh(p, b):
+                self.hive.tickets["tk"] = ("ops", time.time() + 60, None)
+                return post(p, b, dict(ops, **{"X-Hive-Ticket": "tk"}))
+            self.assertEqual(fresh("node", {"node": "a1", "user": "x;id"}), 400)
+            self.assertEqual(fresh("node", {"node": "zz", "user": "adm"}), 404)
+            self.assertEqual(fresh("node", {"node": "a1", "user": "adm2"}), 200)
+            self.assertEqual(fresh("umami", {"on": True, "user": "hive", "url": "https://other.example"}), 400, "a stored password does not go to a new address")
+            with self.hive.store.conn() as c:
+                self.assertIn("adm2@its own address", c.execute("SELECT detail FROM audit WHERE action='connect-set'").fetchone()[0])
+        finally:
+            if os.path.exists(T.file):
+                os.unlink(T.file)
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                for t in ("traffic", "connect", "traffic_top"):
+                    c.execute("DELETE FROM " + t)
+                c.execute("DELETE FROM sessions WHERE user='ops' AND id_hash=?", (hs.sha256_hex("p" * 40),))
+            self.forget_two_clients()
+
     def test_who_may_look_up_and_who_may_ask(self):
         now = int(time.time())
         ck = self.two_clients(now)
@@ -905,6 +999,256 @@ class Http(unittest.TestCase):
             self.assertLess(time.time() - t0, 5)
         finally:
             s.close()
+
+
+class Visitors(unittest.TestCase):
+    """2.17. Umami and Google are a list of answers here; nothing leaves the machine."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.store = hs.Store(self.d + "/hive.db")
+        self.sent, self.over = [], {}
+        self.now = 1798650000              # 30 December 2026
+        with self.store.conn() as c:
+            for n, dom in (("n1", "www.a.example"), ("n2", "b.example")):
+                c.execute("INSERT INTO nodes (name, client, token_hash, created) VALUES (?,'','x',1)", (n,))
+                c.execute("INSERT INTO reports VALUES (?,1,1,'10.0.0.1',?)", (n, json.dumps({"domain": dom})))
+        self.t = hs.traffic.Traffic(dict(hs.DEFAULTS, DATA_DIR=self.d), self.store, ask=self.ask)
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def ask(self, method, url, headers=None, body=None, timeout=0):
+        self.sent.append((method, url, headers or {}, body or b""))
+        path = urllib.parse.urlsplit(url).path
+        for k, v in self.over.items():
+            if k in url:
+                return v
+        j = lambda x: (200, json.dumps(x).encode())       # noqa: E731
+        if path.endswith("/auth/login"):
+            return j({"token": "tok-tok-tok"})
+        if path.endswith("/websites"):
+            return j({"data": [{"id": "aaaa-1111", "domain": "https://A.example/"}, {"id": "cccc-1111", "domain": "c.example"}, {"id": "../x", "domain": "b.example"}, 7]})
+        if path.endswith("/pageviews"):
+            return j({"sessions": [{"x": "2026-12-29T00:00:00Z", "y": 4}, {"x": "2026-12-30 00:00:00", "y": "3"}, {"x": "2031-01-01", "y": 9}, "?"], "pageviews": [{"x": "2026-12-29T00:00:00Z", "y": 11}]})
+        if path.endswith("/stats"):
+            return j({"visitors": {"value": 6, "prev": 1}, "pageviews": 11})
+        if path.endswith("/metrics"):
+            return (400, b"{}") if "type=path" in url else j([{"x": "/reset/SECRET9token", "y": 3}, {"x": "/a?id=SECRET", "y": 2}, {"x": "<b>", "y": 1}])
+        if url == hs.traffic.G_TOKEN:
+            return j({"access_token": "g" * 30})
+        if path.endswith("/v3/sites"):
+            return j({"siteEntry": [{"siteUrl": "sc-domain:a.example", "permissionLevel": "siteRestrictedUser"}, {"siteUrl": "https://b.example/", "permissionLevel": "siteUnverifiedUser"}]})
+        dim = json.loads(body)["dimensions"][0]
+        return j({"rows": [{"keys": [{"date": "2026-12-27", "query": "a word", "page": "https://a.example/x?q=SECRET"}[dim]], "clicks": 2, "impressions": 40, "position": 7.46}]})
+
+    KEY = None
+
+    def google(self, **k):
+        if not Visitors.KEY:
+            Visitors.KEY = subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"], capture_output=True, text=True, check=True).stdout
+        return json.dumps(dict({"type": "service_account", "client_email": "hive@p-1.iam.gserviceaccount.com", "private_key": Visitors.KEY, "token_uri": "https://evil.example/token"}, **k))
+
+    def test_umami(self):
+        self.t.save("umami", {"on": True, "url": "http://10.0.0.5:3000/", "user": "hive", "secret": "pw"})
+        self.t.step("umami", self.now)
+        st = self.t.status["umami"]
+        self.assertEqual((st["error"], st["matched"], st["without"], st["unmatched"]), ("", 1, ["b.example"], ["c.example"]))
+        with self.store.conn() as c:
+            v = self.t.view(c, "a.example", self.now)["umami"]
+            self.assertEqual((v["now"], v["days"][-2:], v["before"]), ([7, 11, 0], [[4, 11], [3, 0]], None), "the day in 2031 is left out")
+            self.assertEqual(v["top"]["pages"], [["/reset/\u2026", 3], ["/a", 2], ["<b>", 1]])
+            self.assertNotIn("SECRET", repr([tuple(r) for r in c.execute("SELECT * FROM traffic_top")]))
+            self.assertEqual(self.t.view(c, "b.example", self.now), {})
+            self.assertEqual(self.t.view(c, "", self.now), {})
+        self.assertTrue(all(u.startswith("http://10.0.0.5:3000/api/") for _, u, _, _ in self.sent))
+        self.assertEqual(sum(b"pw" in b for _, _, _, b in self.sent), 1, "the password goes to the sign-in only, once")
+        self.sent.clear()
+        self.t.step("umami", self.now)
+        self.assertIn("startAt=%d" % ((self.now // 86400 - 2) * 86400000), [u for _, u, _, _ in self.sent if "pageviews" in u][0], "then only what is new")
+        self.over = {"pageviews": (500, b"")}
+        self.t.step("umami", self.now)
+        self.assertIn("HTTP 500", self.t.status["umami"]["error"])
+        with self.store.conn() as c:
+            self.assertEqual(self.t.view(c, "a.example", self.now)["umami"]["now"][0], 7, "yesterday's numbers stay")
+        for odd in (b"[1", b"null", b'"x"', b'{"data": 5}'):
+            self.over = {"websites": (200, odd)}
+            self.t.step("umami", self.now)
+            self.assertTrue(self.t.status["umami"]["error"])
+
+    def test_map(self):
+        """The map keeps how many, where from and on what, and nothing about who."""
+        T, asked = self.t, []
+        rows = [{"id": "SESSION-1", "country": "US", "region": "US-IL", "city": "Oak Park", "device": "mobile"}, {"id": "SESSION-2", "country": "US", "region": "US-IL", "device": "mobile"},
+                {"country": "DE", "region": "US-IL", "device": "laptop"}, {"country": "<b>", "region": "x", "device": "toaster"}, 7]
+
+        def ask(m, u, h, b, *a):
+            if "/sessions" in u:
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(u).query)
+                asked.append(int(q["startAt"][0]) // 3600000)
+                return 200, json.dumps({"data": rows if asked[-1] == self.now // 3600 else []}).encode()
+            return self.ask(m, u, h, b)
+        T.save("umami", {"on": True, "url": "http://10.0.0.5:3000", "user": "hive", "secret": "pw"})
+        T.ask = ask
+        T.step_map(self.now)
+        self.assertEqual(asked, [], "nobody is asked before the list of sites is known")
+        T.step("umami", self.now)
+        T.step_map(self.now)
+        self.assertEqual(sorted(set(asked)), list(range(self.now // 3600 - 47, self.now // 3600 + 1)))
+        T.step_map(self.now)
+        self.assertEqual(len(asked) // len([d for d in T.known if d in T.fleet()]), 50, "after that this hour and the one before")
+        with self.t.store.conn() as c:
+            got = [r[1:] for r in T.places(c, ["a.example"], self.now, 24)]
+            self.assertEqual(sorted(got), [["", "", "other", 1, "a.example"], ["DE", "", "computer", 1, "a.example"], ["US", "US-IL", "phone", 2, "a.example"]])
+            self.assertEqual(T.places(c, [], self.now, 24), [])
+            dump = "\n".join(c.iterdump())
+        self.assertNotIn("SESSION", dump)
+        self.assertNotIn("Oak Park", dump)
+
+    def test_replays(self):
+        """A recording is fetched when somebody looks, cleaned, and not kept."""
+        T, rid = self.t, "8fa0ba2c-1215-5436-aae7-8df0f24be787"
+        self.assertEqual(T.replays("a.example", self.now), [])
+        T.save("umami", {"on": True, "url": "http://10.0.0.5:3000", "user": "hive", "secret": "pw"})
+        T.step("umami", self.now)
+        self.over = {"/replays?": (200, json.dumps({"data": [{"id": rid, "sessionId": "SESSION-9", "city": "Oak Park", "country": "US", "device": "mobile", "browser": "chrome", "duration": 65400,
+                                                              "eventCount": 9, "startedAt": "2026-12-30T10:00:00.000Z"}, {"id": "../users"}, 7]}).encode())}
+        got = T.replays("a.example", self.now)
+        self.assertEqual(got, [{"id": rid, "at": 1798624800, "secs": 65, "cn": "US", "device": "phone", "browser": "chrome", "events": 9}])
+        self.assertIn("/websites/aaaa-1111/replays?", self.sent[-1][1])
+        el = lambda t, a=None, *c: {"type": 2, "tagName": t, "attributes": a or {}, "childNodes": list(c), "id": 5}      # noqa: E731
+        deep = el("b", {"onclick": "x()"})
+        for _ in range(5000):
+            deep = {"childNodes": [deep]}
+        self.over = {"/replays/" + rid: (200, json.dumps({"events": [
+            {"type": 4, "timestamp": 1, "data": {"href": "https://a.example/reset?key=SECRET#x"}}, {"type": 5, "timestamp": 2, "data": {"payload": {"url": "/b?t=SECRET"}}}, "junk", {"type": 2},
+            {"type": 2, "timestamp": 3, "data": {"node": el("html", {}, el("SCRIPT", {"src": "https://e.example/x"}, {"type": 3, "textContent": "bad()"}), el("svg:script"), el("iframe", {"srcdoc": "x"}), el("base", {"href": "https://e.example"}),
+                el("a", {"href": " \tJavaScript:bad()", "class": "keep"}), el("img", {"src": "https://a.example/p.png", "OnError": "bad()"}), el("form", {"action": "https://e.example"}), el("meta", {"http-equiv": "refresh"}))}},
+            {"type": 3, "timestamp": 4, "data": {"source": 0, "adds": [{"node": el("object", {"data": "x"})}], "attributes": [{"id": 5, "attributes": {"onload": "bad()", "src": "/q.png"}}]}},
+        ]}).encode().replace(b'"junk"', b'"junk", {"type": 3, "timestamp": 5, "data": ' + b'{"childNodes": [' * 300 + json.dumps(el("b", {"onclick": "x()"})).encode() + b"]}" * 300 + b"}"))}
+        ev = T.replay("a.example", rid)
+        raw = json.dumps(ev)
+        self.assertEqual([e["type"] for e in ev], [4, 5, 3, 2, 3])
+        for bad in ("SECRET", "bad()", "x()", "e.example", "iframe", "object", "cript", "srcdoc", "action", "http-equiv"):
+            self.assertNotIn(bad, raw)
+        self.assertIn('"src": "https://a.example/p.png"', raw)
+        self.assertIn('"class": "keep"', raw)
+        self.assertEqual(hs.traffic.harmless([deep])[0], deep, "however deep, no recursion")
+        self.over["/replays/9"] = (404, b"{}")
+        self.over["/replays/7"] = (200, b'{"events": ' + b"[" * 200000 + b"]" * 200000 + b"}")
+        for d, r in (("b.example", rid), ("a.example", "../../users"), ("a.example", "9" + rid[1:]), ("a.example", "7" + rid[1:])):
+            with self.assertRaises(hs.lookup.Refused):
+                T.replay(d, r)
+        with self.store.conn() as c:
+            dump = "\n".join(c.iterdump())
+        for s in ("SESSION-9", rid, "p.png"):
+            self.assertNotIn(s, dump)
+
+    def test_umami_pin(self):
+        """A counter of our own is known by its one certificate, and gets no password before it has shown it."""
+        import http.server
+        import ssl
+        d, seen = self.t.cfg["DATA_DIR"], []
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "2", "-keyout", d + "/k", "-out", d + "/c", "-subj", "/CN=x"], check=True, capture_output=True)
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.path)
+                raw = b'{"at": 5, "memory": [600, "x"], "disk": [1], "parts": [{"name": "Umami", "version": "3.5.1", "running": true}, 7]}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *a):
+                pass
+        s = http.server.HTTPServer(("127.0.0.1", 0), H)
+        s.handle_error = lambda *a: None
+        c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        c.load_cert_chain(d + "/c", d + "/k")
+        s.socket = c.wrap_socket(s.socket, server_side=True)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        with open(d + "/c") as f:
+            good = hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest()
+        url = "https://127.0.0.1:%d" % s.server_port
+        self.t.ask, base = self.t._ask, {"on": True, "url": url, "user": "hive", "secret": "pw"}
+        for pin, why in (("", "not trusted"), ("0" * 64, "the certificate of the pin")):
+            self.t.save("umami", dict(base, pin=pin))
+            with self.assertRaisesRegex(hs.lookup.Refused, why):
+                self.t._ask("GET", url + "/x")
+        self.assertEqual(seen, [])
+        self.t.save("umami", dict(base, pin=":".join(good[i:i + 2] for i in range(0, 64, 2)).upper()))
+        self.assertEqual(self.t.box(), {"at": 5, "memory": [600, 0], "disk": None, "parts": [{"name": "Umami", "version": "3.5.1", "running": True}]})
+        self.assertEqual(self.t.public()["umami"]["pin"], good)
+        for bad in ({"pin": "abc"}, {"pin": good, "url": "http://10.0.0.5"}):
+            with self.assertRaises(hs.lookup.Refused):
+                self.t.save("umami", dict(base, **bad))
+        with self.assertRaises(hs.lookup.Refused):      # another certificate: type the password again
+            self.t.save("umami", {"on": True, "url": url, "user": "hive", "pin": "1" * 64})
+        s.shutdown()
+
+    def test_umami_cloud(self):
+        self.t.save("umami", {"on": True, "kind": "cloud", "secret": "api_key_1", "url": "https://ignored.example"})
+        self.t.step("umami", self.now)
+        self.assertTrue(self.sent and all(u.startswith("https://api.umami.is/v1/websites") and h["x-umami-api-key"] == "api_key_1" for _, u, h, _ in self.sent))
+
+    def test_google(self):
+        self.t.save("google", {"on": True, "secret": self.google()})
+        self.t.step("google", self.now)
+        self.assertEqual((self.t.status["google"]["error"], self.t.status["google"]["matched"]), ("", 1))
+        self.assertTrue(all(urllib.parse.urlsplit(u).hostname in ("oauth2.googleapis.com", "www.googleapis.com") for _, u, _, _ in self.sent), "never where the key file says")
+        jwt = urllib.parse.parse_qs(self.sent[0][3].decode())["assertion"][0]
+        b64 = __import__("base64").urlsafe_b64decode
+        head, body, sig = jwt.split(".")
+        self.assertEqual(json.loads(b64(body + "=="))["scope"], "https://www.googleapis.com/auth/webmasters.readonly")
+        for n, x in (("k", self.KEY.encode()), ("m", (head + "." + body).encode()), ("s", b64(sig + "=="))):
+            with open(self.d + "/" + n, "wb") as fh:
+                fh.write(x)
+        subprocess.run(["openssl", "pkey", "-in", self.d + "/k", "-pubout", "-out", self.d + "/p"], check=True, capture_output=True)
+        self.assertEqual(subprocess.run(["openssl", "dgst", "-sha256", "-verify", self.d + "/p", "-signature", self.d + "/s", self.d + "/m"], capture_output=True).returncode, 0, "openssl accepts our signature")
+        with self.store.conn() as c:
+            v = self.t.view(c, "a.example", self.now)["google"]
+        self.assertEqual((v["now"], v["top"]["words"], v["top"]["pages"][0][0]), ([2, 40, 7.5], [["a word", 2, 40, 7.5]], "/x"))
+
+    def test_which_property(self):
+        m = hs.traffic.Traffic.google_match
+        self.assertEqual(m("a.example", ["https://a.example/", "sc-domain:a.example"]), ("sc-domain:a.example", None))
+        self.assertEqual(m("a.example", ["https://www.a.example/"]), ("https://www.a.example/", None))
+        self.assertEqual(m("shop.a.example", ["sc-domain:a.example"]), ("sc-domain:a.example", "://shop.a.example/"))
+        self.assertEqual(m("a.example", ["sc-domain:xa.example"]), (None, None))
+
+    def test_a_shorter_period_is_compared_with_as_short_a_one(self):
+        day = self.now // 86400
+        with self.store.conn() as c:
+            c.executemany("INSERT INTO traffic VALUES ('a.example','google',?,10,100,5)", [(d,) for d in range(day - 90, day - 2)])
+            p = self.t.period(c, "a.example", day - 29, day)["google"]
+            self.assertEqual((p["now"][0], p["before"][0]), (270, 270), "Google is three days behind")
+            self.assertIsNone(self.t.period(c, "a.example", day - 89, day)["google"]["before"])
+
+    def test_what_is_refused(self):
+        s, R = self.t.save, hs.lookup.Refused
+        for sid, g in (("umami", {"on": True}), ("umami", {"url": "http://u.example"}), ("umami", {"url": "http://8.8.8.8"}), ("umami", {"url": "https://a:b@u.example"}),
+                       ("umami", {"url": "https://u.example/x"}), ("umami", {"url": "file:///etc/passwd"}), ("google", {"on": True}), ("google", {"secret": "{}"}),
+                       ("google", {"secret": self.google(type="authorized_user")}), ("google", {"secret": self.google(client_email="me@gmail.example")}),
+                       ("google", {"secret": self.google(private_key="-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----")})):
+            with self.assertRaises(R, msg=(sid, g)):
+                s(sid, g)
+        s("umami", {"on": True, "url": "https://u.example", "user": "hive", "secret": "pw"})
+        self.assertEqual(os.stat(self.t.file).st_mode & 0o777, 0o600)
+        with self.assertRaises(R):
+            s("umami", {"on": True, "url": "https://v.example", "user": "hive"})
+        s("umami", {"forget": True, "on": True})
+        self.assertFalse(self.t.on("umami"))
+        for g in ({"user": "root"}, {"user": "a b"}, {"user": "-oProxyCommand=x"}, {"host": "-x"}, {"host": "a;b"}, {"port": 0}, {"port": "x"}, {"target": "a:b"}, {"target": "a'b"}):
+            with self.assertRaises(R, msg=g):
+                self.t.save_node("n1", g)
+        for g in ({"url": "http://10.0.0.1:8888"}, {"url": "https://w.example", "ssh_port": 70000}, {"url": "javascript:alert(1)"}):
+            with self.assertRaises(R, msg=g):
+                self.t.save_connect(g)
+
+    def test_off_means_off(self):
+        self.t.step("umami"); self.t.step("google")
+        self.assertEqual(self.sent, [])
 
 
 class Lookup(unittest.TestCase):

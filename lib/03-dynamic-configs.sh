@@ -53,3 +53,28 @@ HIVENFT
   unset _HSSH _HWEB
   return 0
 fi
+
+# ── A box (2.18) ─────────────────────────────────────────────────────────────
+# Until its installer has run nothing is open but SSH; boxes/install-*.sh writes the rest.
+if [[ -n "$SSH_CIDR" ]]; then _HSSH="ip saddr { ${SSH_CIDR} } tcp dport 22 accept"; else _HSSH="tcp dport 22 accept"; fi
+NFT_CONF=$(cat <<BOXNFT
+#!/usr/sbin/nft -f
+# Written by install.sh for the first boot; boxes/install-${WASP_ROLE}.sh writes the full rules.
+table inet box
+delete table inet box
+
+table inet box {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+    iif lo accept
+    meta l4proto { icmp, ipv6-icmp } accept
+    ${_HSSH}
+  }
+  chain forward { type filter hook forward priority filter; policy drop; }
+}
+BOXNFT
+)
+msg_ok "Firewall: SSH from ${SSH_CIDR:-any} until the box is installed"
+unset _HSSH

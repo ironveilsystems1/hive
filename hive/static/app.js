@@ -111,8 +111,8 @@
     document.getElementById("nav").hidden = !on;
     document.getElementById("topright").hidden = !on;
     if (!on) return;
-    var route = (/^#\/(compliance|attacks|flaws|outside|wazuh|library|users|settings|lookup|report)/.exec(location.hash) || [0, "fleet"])[1];
-    document.querySelectorAll("#nav a").forEach(function (a) { a.classList.toggle("on", a.getAttribute("data-nav") === (route === "settings" ? "users" : route)); });
+    var route = (/^#\/(compliance|attacks|flaws|outside|visitors|accounts|wazuh|library|users|settings|lookup|report)/.exec(location.hash) || [0, "fleet"])[1];
+    document.querySelectorAll("#nav a").forEach(function (a) { a.classList.toggle("on", a.getAttribute("data-nav") === (route === "settings" || route === "accounts" ? "users" : route)); });
     stamp();
     if (data && data.wazuh) {
       var w = data.wazuh, chip = document.getElementById("wazuh-chip");
@@ -409,7 +409,7 @@
       var head = [h("a", { class: "back", href: "#/", text: "← Fleet" }),
         nodeHead(d)];
       if (d.state === "never") {
-        show([head, h("div", { class: "panel" }, h("p", { class: "muted", text: "Enrolled but never reported. On the VM: doas wasp-hive-report.sh status" }))]);
+        show([head, h("div", { class: "panel" }, h("p", { class: "muted", text: "Enrolled but never reported. On the VM: doas wasp-hive-report.sh status" })), d.connect ? panel("Connect", "gap", pages.connectPanel(d, function () { nodeView(name); })) : null]);
         return schedule(function () { nodeView(name); });
       }
       var r = d.report || {}, s = d.summary || {};
@@ -424,6 +424,8 @@
         panel(d.history_days === 365 ? "Last year" : "Last 30 days", "span-12", h("div", null, h("div", { class: "seg small", role: "group", "aria-label": "Period" }, [["30", "30 days"], ["365", "1 year"]].map(function (x) {
           return h("button", { type: "button", class: String(d.history_days || 30) === x[0] ? "on" : "", text: x[1], onclick: function () { state.days = x[0]; remember(); nodeView(name); } });
         })), sparks(d.history || []))),
+        panel("Visitors", d.connect ? "span-8" : "span-12", pages.trafficPanel(d.traffic || {})),
+        d.connect ? panel("Connect", "span-4", pages.connectPanel(d, function () { nodeView(name); })) : null,
         panel("Vulnerabilities", "span-8", vulnPanel(r.vulns || {})),
         panel("CrowdSec", "span-4", crowdsecPanel(r.crowdsec || {})),
         panel("Malware", "span-6", malwarePanel(r.malware || {})),
@@ -730,6 +732,8 @@
     if (hsh.indexOf("#/attacks") === 0) return pages.attacks();
     if (hsh.indexOf("#/flaws") === 0) return pages.vulns();
     if (hsh.indexOf("#/outside") === 0) return pages.outside();
+    if (hsh.indexOf("#/visitors") === 0) return pages.visitors();
+    if (hsh.indexOf("#/accounts") === 0) return pages.accounts();
     if (hsh.indexOf("#/wazuh") === 0) return pages.wazuh();
     if (hsh.indexOf("#/library") === 0) return pages.library();
     if (hsh.indexOf("#/report") === 0) return pages.report();

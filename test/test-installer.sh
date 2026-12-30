@@ -129,7 +129,7 @@ mkdir -p "$T/alone"; cp "$REPO/install.sh" "$T/alone/"
 _o=$(bash "$T/alone/install.sh" 2>&1); _rc=$?
 [ "$_rc" = 1 ] && printf '%s' "$_o" | grep -q 'run install.sh from the unpacked WASP-Hive release' \
   && _p "install.sh alone (no lib/, hive/ beside it) stops and says why; nothing is fetched" || _f "standalone" "rc=$_rc $_o"
-grep -q '^WASP_ROLE="hive"$' "$REPO/install.sh" && _p "install.sh builds a Hive and nothing else" || _f "role" ""
+grep -q "''|hive|stats|gate) WASP_ROLE" "$REPO/install.sh" && _p "install.sh builds a Hive or one of the two boxes, and nothing else" || _f "role" ""
 
 # 2.6: an "every VM" backup job copies the Hive whatever was answered.
 _tab=$(printf '\t'); _jobs="all-1${_tab}1${_tab}02:00${_tab}pbs${_tab}1${_tab}${_tab}200${_tab}${_tab}"

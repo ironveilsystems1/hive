@@ -113,6 +113,7 @@ window.HIVE_REPORT = function (k) {
       h("section", null, h("h2", { text: "Attacks each day" }), daily(d)),
       d.total.n ? h("section", { class: "r-two" }, h("div", { class: "r-wide" }, h("h2", { text: "Where they came from" }), map, h("p", { class: "r-note", text: "Where the address is, which need not be where the attacker sits." })), h("div", null, h("h2", { text: "Countries" }), bars(cs.slice(0, 8), country, d.total.n))) : null,
       d.total.n ? h("section", { class: "r-two" }, h("div", null, h("h2", { text: "What they tried" }), bars(ks, String, d.total.n)), h("div", null, h("h2", { text: "Through which network" }), bars(d.networks.slice(0, 6), function (x) { return x || "Unknown"; }, d.total.n))) : null,
+      k.visitors.report(d),
       h("section", null, h("h2", { text: "The websites" }), h("table", null, h("thead", null, h("tr", null, ["Website", "Attacks", "Health, day by day", "Open flaws", "Now", "Lowest score"].map(function (t) { return h("th", { text: t }); }))),
         h("tbody", null, d.sites.slice().sort(function (a, b) { return b.attacks - a.attacks; }).map(function (x) {
           var l = low(x);

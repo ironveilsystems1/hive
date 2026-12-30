@@ -25,16 +25,20 @@
     return [M.cx + M.k * l * (0.8707 - 0.131979 * p2 + p4 * (-0.013791 + p4 * (0.003971 * p2 - 0.001529 * p4))),
       M.cy - M.k * p * (1.007226 + p2 * (0.015085 + p4 * (-0.044475 + 0.028874 * p2 - 0.005916 * p4)))];
   }
-  var DOTS = [];
-  M.rows.forEach(function (row, r) {
-    var c = 0;
-    if (!row) return;
-    row.split(",").forEach(function (run) {
-      var m = /^([A-Z-]{2})?(\d+)$/.exec(run), n = +m[2];
-      if (m[1]) for (var i = 0; i < n; i++) DOTS.push([M.step / 2 + (c + i) * M.step + (r % 2) * M.step / 2, M.step / 2 + r * M.step * 0.866, m[1]]);
-      c += n;
+  function dots(rows, step, x0, y0) {
+    var out = [];
+    rows.forEach(function (row, r) {
+      var c = 0;
+      if (!row) return;
+      row.split(",").forEach(function (run) {
+        var m = /^([A-Z-]{2})?(\d+)$/.exec(run), n = +m[2];
+        if (m[1]) for (var i = 0; i < n; i++) out.push([x0 + (c + i) * step + (r % 2) * step / 2, y0 + r * step * 0.866, m[1]]);
+        c += n;
+      });
     });
-  });
+    return out;
+  }
+  var DOTS = dots(M.rows, M.step, M.step / 2, M.step / 2), US = window.HIVE_MAP_US, USDOTS;
 
   // The same land on white paper, for the report (2.11): darker, the more came from there.
   function still(canvas, countries) {
@@ -57,28 +61,30 @@
     var homes = (opt.places || []).map(function (p) { return p ? { at: project(p.lon, p.lat), name: p.name } : null; });
     var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     var LOOP = 100;    // seconds for the whole period
+    // opt.us: the United States by state instead of the world by country (2.18).
+    var V = opt.us ? US : { x: 0, y: 0, w: M.w, h: M.h, step: M.step }, D = opt.us ? USDOTS || (USDOTS = dots(US.rows, US.step, US.x, US.y)) : DOTS;
 
     function size() {
       var w = canvas.clientWidth, h = canvas.clientHeight;
       dpr = Math.min(2, window.devicePixelRatio || 1);
       if (!w || (w === W && h === H && land.width)) return;
       W = w; H = h; canvas.width = w * dpr; canvas.height = h * dpr; land.width = w * dpr; land.height = h * dpr;
-      S = Math.min(w / M.w, h / M.h);
+      S = Math.min(w / V.w, h / V.h);
       paintLand();
     }
-    function X(x) { return (W - M.w * S) / 2 + x * S; }
-    function Y(y) { return (H - M.h * S) / 2 + y * S; }
+    function X(x) { return (W - V.w * S) / 2 + (x - V.x) * S; }
+    function Y(y) { return (H - V.h * S) / 2 + (y - V.y) * S; }
     function paintLand() {
       lg.setTransform(dpr, 0, 0, dpr, 0, 0); lg.clearRect(0, 0, W, H);
-      var rad = Math.max(0.7, M.step * S * 0.31);
-      DOTS.forEach(function (d) {
+      var rad = Math.max(0.7, V.step * S * 0.31);
+      D.forEach(function (d) {
         var n = heat[d[2]] || 0, k = n ? 0.25 + 0.75 * Math.log(1 + n) / Math.log(1 + hmax) : 0;
         lg.fillStyle = d[2] === over ? "rgba(255,255,255,.85)" : k ? "rgba(" + Math.round(118 + 108 * k) + "," + Math.round(112 + 50 * k) + "," + Math.round(100 - 38 * k) + "," + (0.3 + 0.36 * k) + ")" : "rgba(128,121,108,.3)";
         lg.beginPath(); lg.arc(X(d[0]), Y(d[1]), rad, 0, TAU); lg.fill();
       });
     }
     function launch(e, fresh) {
-      var key = Math.round(e.x / 4) + ":" + Math.round(e.y / 4), m = marks[key] || (marks[key] = { x: e.x, y: e.y, n: 0, kind: e.kind, hot: 0 });
+      var key = where(e), m = marks[key] || (marks[key] = { x: e.x, y: e.y, n: 0, kind: e.kind, hot: 0 });
       m.n++; m.kind = e.kind; m.hot = 1;
       var hm = homes[e.place || 0], home = hm && hm.at;
       if (home && arcs.length < 90) arcs.push({ to: home, x: e.x, y: e.y, k: e.kind, t: 0, v: fresh ? 0.55 : 0.75 + Math.random() * 0.35, fresh: fresh, bend: 0.18 + Math.random() * 0.12 });
@@ -105,7 +111,8 @@
       }
       draw(dt, now);
     }
-    function count(e) { var key = Math.round(e.x / 4) + ":" + Math.round(e.y / 4), m = marks[key] || (marks[key] = { x: e.x, y: e.y, n: 0, kind: e.kind, hot: 0 }); m.n++; }
+    function where(e) { var q = opt.us ? 1.5 : 4; return Math.round(e.x / q) + ":" + Math.round(e.y / q); }
+    function count(e) { var key = where(e), m = marks[key] || (marks[key] = { x: e.x, y: e.y, n: 0, kind: e.kind, hot: 0 }); m.n++; }
     function rewind() { head = from; next = 0; marks = {}; if (opt.onrewind) opt.onrewind(); }
     function draw(dt, now) {
       g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
@@ -156,8 +163,8 @@
     }
     function hex(x, y, r) { g.beginPath(); for (var i = 0; i < 6; i++) g.lineTo(x + r * Math.sin(i * TAU / 6), y - r * Math.cos(i * TAU / 6)); g.closePath(); }
     function at(px, py) {
-      var x = (px - (W - M.w * S) / 2) / S, y = (py - (H - M.h * S) / 2) / S, best = "", bd = 60;
-      DOTS.forEach(function (d) { var q = (d[0] - x) * (d[0] - x) + (d[1] - y) * (d[1] - y); if (q < bd) { bd = q; best = d[2]; } });
+      var x = (px - (W - V.w * S) / 2) / S + V.x, y = (py - (H - V.h * S) / 2) / S + V.y, best = "", bd = 60 * V.step * V.step / (M.step * M.step);
+      D.forEach(function (d) { var q = (d[0] - x) * (d[0] - x) + (d[1] - y) * (d[1] - y); if (q < bd) { bd = q; best = d[2]; } });
       return best === "--" ? "" : best;
     }
     canvas.addEventListener("mousemove", function (m) {

@@ -57,3 +57,33 @@ HIVELAUNCH
   unset _REL _HARGS
   return 0
 fi
+
+# ── A box (2.18): the same, with boxes/ ──────────────────────────────────────
+[[ -r "${REPO_DIR}/boxes/install-${WASP_ROLE}.sh" ]] || msg_error "boxes/install-${WASP_ROLE}.sh not found under ${REPO_DIR} — incomplete release."
+_REL="$MNT/root/wasp-box-release"
+mkdir -p "$_REL"
+cp -a "${REPO_DIR}/boxes" "${REPO_DIR}/install.sh" "$_REL/"
+for _f in MANIFEST.sha256 MANIFEST.sha256.minisig; do [[ -f "${REPO_DIR}/$_f" ]] && cp -a "${REPO_DIR}/$_f" "$_REL/"; done
+rm -rf "$_REL/boxes/__pycache__"
+chmod -R go-w "$_REL"
+_HARGS="--name $(_vars_q "$HIVE_NAME") --admin-cidr $(_vars_q "$HIVE_DASHBOARD_CIDR")"
+[[ -n "$SSH_CIDR" ]] && _HARGS="${_HARGS} --ssh-cidr $(_vars_q "$SSH_CIDR")"
+[[ -n "${BOX_WEBSITE_DOOR:-}" ]] && _HARGS="${_HARGS} --proxy-ip $(_vars_q "$BOX_WEBSITE_DOOR")"
+[[ -n "${BOX_HIVE_IP:-}" ]] && _HARGS="${_HARGS} --hive-ip $(_vars_q "$BOX_HIVE_IP")"
+[[ -n "${BOX_SITE_CIDR:-}" ]] && _HARGS="${_HARGS} --site-cidr $(_vars_q "$BOX_SITE_CIDR")"
+[[ -n "${WASP_PUBKEY:-}" ]] && _HARGS="${_HARGS} --pubkey $(_vars_q "$WASP_PUBKEY")"
+if [[ ! -f "${REPO_DIR}/MANIFEST.sha256.minisig" || "${WASP_DEV_UNVERIFIED:-0}" == "1" || "${WASP_ACCEPT_UNVERIFIED:-0}" == "1" ]]; then
+  _HARGS="${_HARGS} --unverified"
+  msg_warn "This release is not signed: the box will be installed UNVERIFIED."
+fi
+mkdir -p "$MNT/etc/local.d" "$MNT/etc/runlevels/default"
+cat > "$MNT/etc/local.d/01-wasp-box.start" << BOXLAUNCH
+#!/bin/sh
+# First boot (written by install.sh). Removes itself once it succeeds.
+if sh /root/wasp-box-release/boxes/install-${WASP_ROLE}.sh ${_HARGS} >> /var/log/wasp-box-install.log 2>&1; then
+  rm -f /etc/local.d/01-wasp-box.start
+fi
+BOXLAUNCH
+chmod +x "$MNT/etc/local.d/01-wasp-box.start"
+msg_ok "Release staged; boxes/install-${WASP_ROLE}.sh runs on first boot"
+unset _REL _HARGS _f

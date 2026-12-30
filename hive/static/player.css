@@ -1,0 +1,23 @@
+/* player.css -- the frame a recording is played in (2.18). */
+html, body { margin: 0; height: 100%; background: #0f0e0d; color: #ece9e2; font: 14px/1.4 system-ui, sans-serif; }
+body { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+#stage { position: relative; overflow: hidden; }
+#stage .replayer-wrapper { position: absolute; top: 0; left: 0; transform-origin: 0 0; background: #fff; }
+#stage iframe { border: 0; }
+#bar { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: #1b1a18; border-top: 1px solid #37342f; }
+#bar[hidden], #say[hidden] { display: none; }
+button { min-height: 34px; padding: 4px 12px; background: transparent; color: inherit; border: 1px solid #4a463f; border-radius: 5px; font: inherit; cursor: pointer; white-space: nowrap; }
+button:hover { border-color: #8a8272; }
+button:focus-visible, #track:focus-visible { outline: 2px solid #dd9c3f; outline-offset: 2px; }
+#play { min-width: 68px; background: #ba7517; border-color: #ba7517; color: #fff; }
+#skip[aria-pressed="true"] { border-color: #dd9c3f; color: #f5e3b0; }
+#track { position: relative; flex: 1 1 auto; min-width: 60px; height: 34px; cursor: pointer; }
+#track::before, #done { content: ""; position: absolute; left: 0; top: 14px; height: 6px; border-radius: 3px; }
+#track::before { right: 0; background: #37342f; }
+#done { background: #dd9c3f; }
+#track b { position: absolute; top: 9px; width: 2px; height: 16px; background: #ece9e2; }
+#time { font: 13px ui-monospace, Menlo, Consolas, monospace; white-space: nowrap; }
+#say { position: absolute; inset: 40% 20px auto; margin: 0; text-align: center; color: #a49d8f; }
+@media (max-width: 640px) { #skip { display: none; } #bar { gap: 8px; padding: 8px; } }
+/* From rrweb 2.2.2 (MIT): the visitor's mouse. */
+.replayer-wrapper{position:relative}.replayer-mouse{position:absolute;width:20px;height:20px;transition:left .05s linear,top .05s linear;background-size:contain;background-position:center center;background-repeat:no-repeat;background-image:url(data:image/svg+xml;base64,PHN2ZyBoZWlnaHQ9JzMwMHB4JyB3aWR0aD0nMzAwcHgnICBmaWxsPSIjMDAwMDAwIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGRhdGEtbmFtZT0iTGF5ZXIgMSIgdmlld0JveD0iMCAwIDUwIDUwIiB4PSIwcHgiIHk9IjBweCI+PHRpdGxlPkRlc2lnbl90bnA8L3RpdGxlPjxwYXRoIGQ9Ik00OC43MSw0Mi45MUwzNC4wOCwyOC4yOSw0NC4zMywxOEExLDEsMCwwLDAsNDQsMTYuMzlMMi4zNSwxLjA2QTEsMSwwLDAsMCwxLjA2LDIuMzVMMTYuMzksNDRhMSwxLDAsMCwwLDEuNjUuMzZMMjguMjksMzQuMDgsNDIuOTEsNDguNzFhMSwxLDAsMCwwLDEuNDEsMGw0LjM4LTQuMzhBMSwxLDAsMCwwLDQ4LjcxLDQyLjkxWm0tNS4wOSwzLjY3TDI5LDMyYTEsMSwwLDAsMC0xLjQxLDBsLTkuODUsOS44NUwzLjY5LDMuNjlsMzguMTIsMTRMMzIsMjcuNThBMSwxLDAsMCwwLDMyLDI5TDQ2LjU5LDQzLjYyWiI+PC9wYXRoPjwvc3ZnPg==);border-color:transparent}.replayer-mouse:after{content:"";display:inline-block;width:20px;height:20px;background:#4950f6;border-radius:100%;transform:translate(-50%,-50%);opacity:.3}.replayer-mouse.active:after{animation:click .2s ease-in-out 1}.replayer-mouse.touch-device{background-image:none;width:70px;height:70px;border-width:4px;border-style:solid;border-radius:100%;margin-left:-37px;margin-top:-37px;border-color:#4950f600;transition:left 0s linear,top 0s linear,border-color .2s ease-in-out}.replayer-mouse.touch-device.touch-active{border-color:#4950f6;transition:left .25s linear,top .25s linear,border-color .2s ease-in-out}.replayer-mouse.touch-device:after{opacity:0}.replayer-mouse.touch-device.active:after{animation:touch-click .2s ease-in-out 1}.replayer-mouse-tail{position:absolute;pointer-events:none}@keyframes click{0%{opacity:.3;width:20px;height:20px}50%{opacity:.5;width:10px;height:10px}}@keyframes touch-click{0%{opacity:0;width:20px;height:20px}50%{opacity:.5;width:10px;height:10px}}

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recording</title>
+<link rel="stylesheet" href="/player.css">
+<script src="/rrweb.js" defer></script>
+<script src="/player.js" defer></script>
+</head>
+<body>
+<div id="stage" aria-label="The recorded page"></div>
+<div id="bar">
+<button type="button" id="play" aria-label="Play">Pause</button>
+<div id="track" role="slider" tabindex="0" aria-label="Where in the recording" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="done"></i></div>
+<span id="time">0:00</span>
+<button type="button" id="speed" aria-label="Speed">1×</button>
+<button type="button" id="skip" aria-pressed="true" title="Jump over the time in which nothing happens">Skip pauses</button>
+</div>
+<p id="say" role="status">Loading…</p>
+</body>
+</html>

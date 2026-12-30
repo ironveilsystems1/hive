@@ -9,10 +9,25 @@
 clear
 # ── What is being built ──────────────────────────────────────────────────────
 # A WASP Hive: the fleet console WASP VMs report to (docs/HIVE.md).
-# install.sh sets WASP_ROLE=hive; it stays a variable because lib/ shares
-# its shape with WASP's installer, where the same files build WordPress VMs.
-WASP_ROLE="hive"
-{
+# Or one of the two boxes beside it (2.18, boxes/): each its own VM, so that the
+# Hive takes no traffic from the internet and holds no key to a site.
+if [[ -z "${WASP_ROLE:-}" ]]; then
+  echo "  What is this VM for?"
+  echo "    1) The Hive: the console your WASP VMs report to"
+  echo "    2) Visitor counter: Umami, for the Hive's Visitors page"
+  echo "    3) Gateway: Warpgate, one recorded door to your sites' SSH"
+  while [[ -z "${WASP_ROLE:-}" ]]; do
+    read -rp "  Number [1] : " _r
+    case "${_r:-1}" in 1) WASP_ROLE=hive ;; 2) WASP_ROLE=stats ;; 3) WASP_ROLE=gate ;; *) echo "  1, 2 or 3." ;; esac
+  done
+  unset _r
+fi
+case "$WASP_ROLE" in
+  hive)  BOX_TITLE="WASP Hive (fleet console)"; BOX_HOST="wasp-hive" ;;
+  stats) BOX_TITLE="Visitor counter (Umami)"; BOX_HOST="wasp-stats" ;;
+  gate)  BOX_TITLE="Gateway (Warpgate)"; BOX_HOST="wasp-gate" ;;
+esac
+if [[ "$WASP_ROLE" == hive ]]; then
   # A console and a small database: these are the right size, not the
   # minimum. Change them in Proxmox later if the fleet grows past ~100 VMs.
   CORES=1; RAM=1024; DISK="8G"
@@ -25,7 +40,24 @@ WASP_ROLE="hive"
   echo -e "  ${YW}over TLS pinned to its key. It never connects to them and holds no${CL}"
   echo -e "  ${YW}credential that could. Dashboard sign-in: password + authenticator.${CL}"
   echo ""
-}
+else
+  CORES=1; RAM=1024; DISK="20G"; [[ "$WASP_ROLE" == stats ]] && { CORES=2; RAM=2048; }
+  clear
+  wasp_logo "${BOX_TITLE}" "${WASP_VERSION:-unknown}"
+  echo    "  Alpine (auto) + rootless containers, pinned by fingerprint + nftables."
+  echo    "  ${CORES} CPU · ${RAM} MB · ${DISK}"
+  echo ""
+  if [[ "$WASP_ROLE" == stats ]]; then
+    echo -e "  ${YW}Visitors' browsers send their page views here, through your website${CL}"
+    echo -e "  ${YW}proxy. Two addresses are open to them and no more; the containers${CL}"
+    echo -e "  ${YW}cannot open a connection to anything.${CL}"
+  else
+    echo -e "  ${YW}It will hold a key to every site you add to it: keep it off the${CL}"
+    echo -e "  ${YW}internet and up to date. It can reach SSH on your sites and nothing${CL}"
+    echo -e "  ${YW}else, and records every session.${CL}"
+  fi
+  echo ""
+fi
 
 # ── Security-reasoning blocks ────────────────────────────────────────────────
 # Several prompts below carry a short "what this does and does not buy you"
@@ -79,7 +111,7 @@ while [[ -z "$ROOT_PASS" ]]; do
     || echo -e "  ${RD}Passwords do not match.${CL}"
 done
 
-read -rp "  Hostname       [wasp-hive] : " HN; HN="${HN:-wasp-hive}"
+read -rp "  Hostname       [${BOX_HOST}] : " HN; HN="${HN:-$BOX_HOST}"
 
 echo ""
 # ── Storage: listed correctly, defaulted to what exists, and validated ───────
@@ -636,7 +668,7 @@ fi
 # Sanitise: lowercase, alnum + underscore/hyphen, must start with a letter
 # (POSIX username rules) — same sanitisation style as WP_ADMIN_SLUG below,
 # plus an explicit leading-character check that a URL slug doesn't need.
-_ADMIN_DEFAULT="hiveadmin"
+_ADMIN_DEFAULT="${WASP_ROLE}admin"
 read -rp "  Admin account username [${_ADMIN_DEFAULT}] : " ADMIN_USER_RAW
 ADMIN_USER=$(echo "${ADMIN_USER_RAW:-$_ADMIN_DEFAULT}" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9_-' '-' | sed 's/^-//;s/-$//')
 [[ "$ADMIN_USER" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || ADMIN_USER="hiveadmin"
@@ -849,6 +881,8 @@ SSH_CIDR=$(_ask_cidr "  Restrict SSH (22) to a CIDR?           (blank = any)  : 
 {
   DEPLOYMENT_PROFILE="production"
   echo ""
+  _need_cidr() { BOX_ANS=""; while [[ -z "$BOX_ANS" ]]; do BOX_ANS=$(_ask_cidr "$1"); [[ -n "$BOX_ANS" ]] || echo "  This one is needed."; done; }
+  if [[ "$WASP_ROLE" == hive ]]; then
   echo -e "  ${BLD}Who may open the dashboard?${CL}"
   echo -e "  ${YW}Your admin network. The dashboard needs a password${CL}"
   echo -e "  ${YW}and an authenticator code, and it shows every client's weak spots:${CL}"
@@ -864,9 +898,24 @@ SSH_CIDR=$(_ask_cidr "  Restrict SSH (22) to a CIDR?           (blank = any)  : 
   read -rp "  Name for the Hive's certificate [${HN}] : " HIVE_NAME
   HIVE_NAME=$(printf '%s' "${HIVE_NAME:-$HN}" | tr -cd 'A-Za-z0-9.-')
   HIVE_NAME="${HIVE_NAME:-$HN}"
+  else
+    HIVE_NAME=""; BOX_HIVE_IP=""; BOX_WEBSITE_DOOR=""; BOX_SITE_CIDR=""
+    while [[ ! "$HIVE_NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]; do
+      read -rp "  Its full name, e.g. ${WASP_ROLE}.example.com : " HIVE_NAME
+    done
+    if [[ "$WASP_ROLE" == stats ]]; then
+      _need_cidr "  Address of your website proxy (NPMplus)               : "; BOX_WEBSITE_DOOR="$BOX_ANS"
+      _need_cidr "  Who may open Umami's own pages? Your admin network    : "; HIVE_DASHBOARD_CIDR="$BOX_ANS"
+      BOX_HIVE_IP=$(_ask_cidr "  Address of the Hive            (blank = none yet)     : ")
+    else
+      echo -e "  ${YW}Never the whole internet: your VPN's range, or your admin network.${CL}"
+      _need_cidr "  Who may reach it?                                     : "; HIVE_DASHBOARD_CIDR="$BOX_ANS"
+      _need_cidr "  Addresses of the sites it may reach, with commas      : "; BOX_SITE_CIDR="$BOX_ANS"
+    fi
+  fi
   # Key-only SSH, as for a production WASP VM: this machine sees the fleet.
   if [[ "$DISABLE_PW_AUTH" != "1" ]]; then
-    msg_warn "A WASP Hive needs key-only SSH. Paste a public key, or a path to one (blank = done)."
+    msg_warn "This VM needs key-only SSH. Paste a public key, or a path to one (blank = done)."
     while [[ "$DISABLE_PW_AUTH" != "1" ]]; do
       read -rp "  Key or file path : " _HK
       [[ -z "$_HK" ]] && { [[ "$_ssh_key_count" -gt 0 ]] && break; msg_warn "  At least one key is required."; continue; }
@@ -887,11 +936,11 @@ SSH_CIDR=$(_ask_cidr "  Restrict SSH (22) to a CIDR?           (blank = any)  : 
   # VM to that job once it exists. Presettable: WASP_PVE_BACKUP_JOB=<id>|none.
   PVE_BACKUP_JOB=""; PVE_BACKUP_COVERED=""
   echo ""
-  echo -e "  ${BLD}Proxmox backup: which backup job should copy the Hive?${CL}"
+  echo -e "  ${BLD}Proxmox backup: which backup job should copy this VM?${CL}"
   _PVJ=$(wasp_pve_backup_jobs 2>/dev/null || true)
   if [[ -z "$_PVJ" ]]; then
     msg_warn "No backup jobs on this host (Datacenter > Backup), or they could not be read."
-    msg_warn "  Add the Hive VM to one later: its database holds the fleet's history."
+    msg_warn "  Add this VM to one later: what it holds is nowhere else."
   else
     _i=0; declare -a _PVIDS=()
     while IFS= read -r _l; do
@@ -906,10 +955,10 @@ SSH_CIDR=$(_ask_cidr "  Restrict SSH (22) to a CIDR?           (blank = any)  : 
       ''|n|N|no|none)
         _cov=$(wasp_pve_covering "$_PVJ" "$VMID" | paste -sd, -)
         if [[ -n "$_cov" ]]; then
-          msg_warn "Job ${_cov} copies every VM on this host, so it copies the Hive too."
+          msg_warn "Job ${_cov} copies every VM on this host, so it copies this VM too."
           msg_warn "  To keep it out: exclude VM ${VMID} in Datacenter > Backup."
         else
-          msg_warn "No Proxmox backup job for the Hive."
+          msg_warn "No Proxmox backup job for this VM."
         fi
         PVE_BACKUP_COVERED="${_cov:+${_cov} (it copies every VM)}"; unset _cov ;;
       *)
@@ -920,7 +969,7 @@ SSH_CIDR=$(_ask_cidr "  Restrict SSH (22) to a CIDR?           (blank = any)  : 
           msg_warn "'${_c}' is not one of the jobs above: no backup job. Add the VM to one later in Datacenter > Backup."
         else
           PVE_BACKUP_JOB="$_jid"
-          msg_ok "The Hive goes into backup job ${_jid} once it is created"
+          msg_ok "It goes into backup job ${_jid} once it is created"
         fi ;;
     esac
     unset _i _PVIDS _def _c _jid _l
@@ -928,14 +977,18 @@ SSH_CIDR=$(_ask_cidr "  Restrict SSH (22) to a CIDR?           (blank = any)  : 
   unset _PVJ
   echo ""
   echo -e "  ${BLD}─── Summary ──────────────────────────────────────${CL}"
-  printf  "  %-18s %s\n"  "Building:"    "WASP Hive (fleet console)"
+  printf  "  %-18s %s\n"  "Building:"    "$BOX_TITLE"
   printf  "  %-18s %s\n"  "VM ID:"       "$VMID"
   printf  "  %-18s %s\n"  "Hostname:"    "$HN"
   printf  "  %-18s %s CPU · %s MB · %s\n" "Resources:"  "$CORES" "$RAM" "$DISK"
   printf  "  %-18s %s\n"  "SSH:"         "${ADMIN_USER} — key-only (root SSH disabled), from ${SSH_CIDR:-any}"
-  printf  "  %-18s %s\n"  "Dashboard from:" "${HIVE_DASHBOARD_CIDR:-any}"
-  printf  "  %-18s %s\n"  "Reports from:" "${HIVE_INGEST_CIDR:-any}"
-  printf  "  %-18s %s\n"  "Certificate:"  "${HIVE_NAME} (self-signed; VMs pin its key)"
+  printf  "  %-18s %s\n"  "Its pages from:" "${HIVE_DASHBOARD_CIDR:-any}"
+  case "$WASP_ROLE" in
+    hive)  printf  "  %-18s %s\n"  "Reports from:" "${HIVE_INGEST_CIDR:-any}" ;;
+    stats) printf  "  %-18s %s\n"  "Website proxy:" "$BOX_WEBSITE_DOOR"; printf  "  %-18s %s\n"  "The Hive:" "${BOX_HIVE_IP:-none yet}" ;;
+    gate)  printf  "  %-18s %s\n"  "Sites it reaches:" "$BOX_SITE_CIDR" ;;
+  esac
+  if [[ "$WASP_ROLE" == hive ]]; then printf  "  %-18s %s\n"  "Certificate:"  "${HIVE_NAME} (self-signed; VMs pin its key)"; else printf  "  %-18s %s\n"  "Name:" "$HIVE_NAME"; fi
   printf  "  %-18s %s\n"  "Network:"     "${NET_MODE}${VM_STATIC_IP:+ ($VM_STATIC_IP/$VM_PREFIX)}"
   printf  "  %-18s %s\n"  "Backup job:"  "${PVE_BACKUP_JOB:-${PVE_BACKUP_COVERED:-none}}"
   echo ""
