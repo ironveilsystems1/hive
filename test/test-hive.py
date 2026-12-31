@@ -530,6 +530,50 @@ class Http(unittest.TestCase):
                 c.execute("DELETE FROM audit WHERE action='replay-watched'")
             self.forget_two_clients()
 
+    def test_a_frame_inside_a_page_does_not_empty_the_recording(self):
+        """2.22: reCAPTCHA puts a frame in the page; what was in it took the place of the page."""
+        page = {"type": 2, "timestamp": 2, "data": {"node": {"type": 0, "childNodes": [{"type": 2, "tagName": "iframe", "attributes": {}, "childNodes": [], "id": 5}], "id": 1}}}
+        inner = {"parentId": 5, "nextId": None, "node": {"type": 0, "childNodes": [], "id": 9}}
+        word = {"parentId": 1, "nextId": None, "node": {"type": 3, "textContent": "x", "id": 10}}
+        change = lambda adds, **more: {"type": 3, "timestamp": 3, "data": dict({"source": 0, "adds": adds, "removes": [], "texts": [], "attributes": []}, **more)}      # noqa: E731
+        out = hs.traffic.harmless([page, change([inner], isAttachIframe=True), change([inner, word]), {"type": 3, "timestamp": 4, "data": {"source": 3, "id": 1}}])
+        self.assertEqual([e["type"] for e in out], [2, 3, 3])
+        self.assertEqual(out[1]["data"]["adds"], [word])
+        self.assertEqual(out[0]["data"]["node"]["childNodes"][0]["tagName"], "div")
+
+    def test_a_new_site_is_counted_by_the_day(self):
+        """2.22: Umami answers a question for more than seven months by the month."""
+        now, T, asked = int(time.time()), self.hive.traffic, []
+        today, old = now // 86400, T._umami
+        name = lambda d: time.strftime("%Y-%m-%dT00:00:00Z", time.gmtime(d * 86400))      # noqa: E731
+        def answer(path, q=None):
+            if not path.endswith("/pageviews"):
+                return 200, {} if path.endswith("/stats") else []
+            a, b = q["startAt"] // 86400000, q["endAt"] // 86400000
+            asked.append((a, b))
+            if b - a > 200:
+                return 200, {"sessions": [{"x": name(today)[:8] + "01T00:00:00Z", "y": 9}], "pageviews": []}
+            return 200, {k: [{"x": name(d), "y": n} for d in (today - 300, today) if a <= d <= b] for k, n in (("sessions", 2), ("pageviews", 3))}
+        def rows():
+            with self.hive.store.conn() as c:
+                return [tuple(r) for r in c.execute("SELECT day, a, b FROM traffic WHERE domain='new.example' ORDER BY day")]
+        try:
+            T._umami = answer
+            with self.hive.store.lock, self.hive.store.conn() as c:      # what 2.21 left behind
+                c.execute("INSERT INTO traffic VALUES ('new.example','umami',?,9,9,0)", (today - 30,))
+            T.umami_site("new.example", "w", now)
+            self.assertEqual(rows(), [(today - 300, 2, 3), (today, 2, 3)])
+            self.assertEqual((asked[0][0], asked[-1][1]), (today - 365, today))
+            self.assertTrue(all(y[0] == x[1] + 1 for x, y in zip(asked, asked[1:])), "no day missed or asked twice")
+            del asked[:]
+            T.umami_site("new.example", "w", now)
+            self.assertEqual((asked, len(rows())), ([(today - 2, today)], 2))
+        finally:
+            T._umami = old
+            with self.hive.store.lock, self.hive.store.conn() as c:
+                c.execute("DELETE FROM traffic WHERE domain='new.example'")
+                c.execute("DELETE FROM traffic_top WHERE domain='new.example'")
+
     def test_visitors_and_the_way_to_a_vm(self):
         """2.17: who sees which numbers, who may change an address, and that no secret comes back."""
         now = int(time.time())

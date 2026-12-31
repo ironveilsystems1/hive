@@ -3,6 +3,14 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.22 — Recordings of pages with a frame inside
+
+- **Some recordings played blank** although all of the page was there: every page with a frame in it, and reCAPTCHA puts one in most pages with a
+  form. The Hive takes such frames out, as it should, but not the message that fills them, and the player emptied the whole page for it. Recordings made
+  before play too.
+- **A site's first visitors stood on the first day of the month**, and on the first of the month or later could look "not counted". Umami answers a question
+  for more than seven months by the month; the Hive asks for half a year at a time now. Numbers stored that way are fetched again by themselves.
+
 ## 2.21 — Recordings get past the web firewall
 
 - **Recordings came without the picture of the page** where the website proxy has a web firewall such as CrowdSec AppSec: it refuses JSON with more

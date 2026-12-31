@@ -165,6 +165,13 @@ def _when(v):
 def harmless(events):
     """Takes out of a recording whatever could run or load another page. The player's
     frame lets nothing run either; this is so that it does not depend on that alone."""
+    # A frame inside the page is reported in a message of its own. The frame is taken out
+    # below, and the player would put what was in it in place of the whole page (2.22).
+    events = [e for e in events if not (e.get("type") == 3 and isinstance(e.get("data"), dict) and e["data"].get("isAttachIframe"))]
+    for e in events:
+        d = e.get("data")
+        if e.get("type") == 3 and isinstance(d, dict) and isinstance(d.get("adds"), list):
+            d["adds"] = [a for a in d["adds"] if not (isinstance(a, dict) and isinstance(a.get("node"), dict) and a["node"].get("type") == 0)]
     todo = list(events)
     while todo:                                   # no recursion: how deep it goes is the stranger's choice
         x = todo.pop()
@@ -435,22 +442,32 @@ class Traffic:
     def umami_site(self, domain, wid, now):
         with self.store.conn() as c:
             have = c.execute("SELECT MAX(day) FROM traffic WHERE domain=? AND source='umami'", (domain,)).fetchone()[0]
+            was = c.execute("SELECT body FROM traffic_top WHERE domain=? AND source='umami'", (domain,)).fetchone()
         today = int(now) // DAY
-        first = max(today - 365, have - 2) if have else today - 365
-        q = {"startAt": first * DAY * 1000, "endAt": int(now) * 1000, "unit": "day", "timezone": "UTC"}
-        code, d = self._umami("/websites/%s/pageviews" % wid, q)
-        if code != 200 or not isinstance(d, dict):
-            raise Refused("Umami: no numbers (HTTP %d)" % code)
-        days = {}
-        for k, i in (("sessions", 0), ("pageviews", 1)):
-            for r in d.get(k) or []:
-                x = _day(r.get("x")) if isinstance(r, dict) else None
-                if x is not None and first <= x <= today:
-                    days.setdefault(x, [0, 0])[i] = _num(r.get("y"))
+        # Until 2.22 the first question was for a year. Umami answers more than seven months by
+        # the month, and a month's visits stood on its first day. So: half a year at a time, and
+        # once more from the start where the old numbers are.
+        daily = bool(was and '"daily"' in was["body"])
+        first = max(today - 365, have - 2) if have and daily else today - 365
+        days, a = {}, first
+        while a <= today:
+            b = min(a + 180, today)
+            code, d = self._umami("/websites/%s/pageviews" % wid, {"startAt": a * DAY * 1000, "endAt": min((b + 1) * DAY - 1, int(now)) * 1000, "unit": "day", "timezone": "UTC"})
+            if code != 200 or not isinstance(d, dict):
+                raise Refused("Umami: no numbers (HTTP %d)" % code)
+            for k, i in (("sessions", 0), ("pageviews", 1)):
+                for r in d.get(k) or []:
+                    x = _day(r.get("x")) if isinstance(r, dict) else None
+                    if x is not None and a <= x <= b:
+                        days.setdefault(x, [0, 0])[i] = _num(r.get("y"))
+            a = b + 1
+        if not daily:
+            with self.store.lock, self.store.conn() as c:
+                c.execute("DELETE FROM traffic WHERE domain=? AND source='umami' AND day>=?", (domain, first))
         month = {"startAt": (today - 29) * DAY * 1000, "endAt": int(now) * 1000}
         _, s = self._umami("/websites/%s/stats" % wid, month)
         s = s if isinstance(s, dict) else {}
-        top = {"visitors": _num(s.get("visitors")), "views": _num(s.get("pageviews")), "visits": _num(s.get("visits")), "bounces": _num(s.get("bounces"))}
+        top = {"visitors": _num(s.get("visitors")), "views": _num(s.get("pageviews")), "visits": _num(s.get("visits")), "bounces": _num(s.get("bounces")), "daily": 1}
         for key, types, clean in (("pages", ("path", "url"), _page), ("from", ("referrer",), lambda v: _text(bare(v), 100)),
                                   ("countries", ("country",), lambda v: v if re.fullmatch("[A-Z]{2}", str(v)) else ""), ("devices", ("device",), lambda v: v if re.fullmatch("[a-z ]{1,20}", str(v)) else "")):
             top[key] = []
