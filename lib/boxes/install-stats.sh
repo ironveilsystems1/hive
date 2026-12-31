@@ -45,6 +45,13 @@ _c=$(as_box podman create "localhost/umami:$UMAMI_VERSION")
 for _f in script.js:/api/send recorder.js:/api/record; do
   as_box podman cp "$_c:/app/public/${_f%%:*}" "$DATA/box-script.js"
   grep -q "${_f#*:}" "$DATA/box-script.js" || die "${_f%%:*} is not what it was. Nothing was started."
+  # A recorded page is JSON with thousands of fields. A web firewall in the website proxy (CrowdSec AppSec,
+  # ModSecurity) refuses JSON with more than 1,000, and the recording comes without its picture. Named
+  # text/plain it is still searched for attacks, but not taken apart. Umami reads it either way.
+  if [ "${_f%%:*}" = recorder.js ]; then
+    sed -i 's|headers:{"Content-Type":"application/json","x-umami-cache"|headers:{"Content-Type":"text/plain","x-umami-cache"|' "$DATA/box-script.js"
+    grep -qF 'headers:{"Content-Type":"text/plain","x-umami-cache"' "$DATA/box-script.js" || die "recorder.js is not what it was. Nothing was started."
+  fi
   install -m 0644 -o root -g root "$DATA/box-script.js" "$OPT/www/${_f%%:*}"; rm -f "$DATA/box-script.js"
 done
 as_box podman rm "$_c" >/dev/null

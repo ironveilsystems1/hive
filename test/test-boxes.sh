@@ -64,6 +64,11 @@ if command -v minisign >/dev/null 2>&1; then
   case "$(v "$K")" in DIE*match*) _p "a changed file is refused" ;; *) _f "changed file" "$(v "$K")" ;; esac
 fi
 
+# ── The recorder, relabelled (2.21): the installer's own two lines, on a stand-in ──
+printf '%s' 'x,method:"POST",body:n,headers:{"Content-Type":"application/json","x-umami-cache":s},y' > "$T/rec.js"
+_l=$(grep -F "sed -i 's|headers:" "$B/install-stats.sh"); DATA="$T/recd"; mkdir -p "$DATA"; cp "$T/rec.js" "$DATA/box-script.js"; eval "$_l"
+_is "a recorded page is sent as text/plain, past a firewall's limit of JSON fields" "$(grep -cF '"Content-Type":"text/plain","x-umami-cache"' "$DATA/box-script.js")" 1
+
 # ── What people are told (2.20) ──
 _is "the installer names Warpgate by its name, not by the VM" "$(grep -c 'https://THIS-VM' "$B/install-gate.sh")" 0
 for w in 'qm guest exec' 'etc/hosts' 'website proxy' 'by its IP address'; do grep -q -- "$w" "$REPO/docs/BOXES.md" || _f "the manual: $w" ""; done

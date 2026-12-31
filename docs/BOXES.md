@@ -73,7 +73,9 @@ gateway is down or must be switched off, you need it.
    accepted and the sign-in forgotten at once. `doas gate-admin login` shows the first password for **admin**. Change it.
    Click your name at the top and add an authenticator app under *One-time passwords*. **Then make the code required: *Config, Authentication, MFA enforcement*: Require.** In this order, or nobody gets in. Without that
    the password alone still opens the gateway. Do both before you add a site.
-3. For each site: `doas gate-admin key` prints one line for `~/.ssh/authorized_keys` of the site's admin user. It works from this VM's address only.
+3. For each site a key of its own: in Warpgate *Config, SSH*, generate one named after the site, not as default, and choose it in the site's target. Put it into
+   `~/.ssh/authorized_keys` of the site's admin user as `restrict,pty,from="THIS-VM" ssh-ed25519 …`. It works from this VM's address only, and can be taken away
+   alone. For a small number of sites one key for all will do: `doas gate-admin key` prints that line.
    The site's firewall has to let this VM's address in on port 22, and so does the firewall between the networks.
 4. In Warpgate: a target for each site, named as the Hive names the VM, and a user for each person, with password **and** one-time code required.
 5. In the Hive: **Settings, Visitors and Connect**, Warpgate: its address by name, its inside IP address, and 2222 for SSH.
@@ -92,6 +94,7 @@ gateway is down or must be switched off, you need it.
 | `Login incorrect` in that console | The user there is `root`, with the password you chose at the installation. `admin` is for the web pages only |
 | Nothing can be pasted into that console | You do not need it. In the Proxmox **host's** shell: `qm guest exec VMID -- gate-admin login`, or `stats-admin login admin`, `stats-admin login hive`. In the answer `\n` is the end of a line, not part of the password. Ctrl+Shift+C and Ctrl+Shift+V copy and paste there |
 | Warpgate takes the password and shows the sign-in page again | You opened it by its IP address. Its sign-in belongs to its name: open it by the name |
+| A recording plays blank, or has no picture | A web firewall in your website proxy refused the picture of the page. The counter sends it so that CrowdSec AppSec takes it (2.21); another firewall may need a rule for `/api/record` |
 | The browser cannot find Warpgate's name | The DNS you use does not know it, or hides it: many firewalls and routers drop a public answer that leads to an inside address. Add it there (OPNsense: *Services, Unbound DNS, Overrides*), or on the computer, below. It may take half an hour until a computer forgets that it did not find it |
 
 On one computer by hand, with your own address and name. Close the browser completely afterwards:

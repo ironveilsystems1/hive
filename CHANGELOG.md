@@ -3,6 +3,13 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.21 — Recordings get past the web firewall
+
+- **Recordings came without the picture of the page** where the website proxy has a web firewall such as CrowdSec AppSec: it refuses JSON with more
+  than 1,000 fields, and every real page has more. The recorder now names its reports `text/plain`. The firewall still searches them. Found on a
+  live site; nobody was banned by it.
+- The manual says to give each site a key of its own in Warpgate, and that its login page can have a banner.
+
 ## 2.20 — When Warpgate does not open
 
 - **Connect, on each site's page, says what to do when Warpgate does not open**: VPN first, by its name and never by its address, and the line
