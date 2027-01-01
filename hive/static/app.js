@@ -387,7 +387,9 @@
   function nodeHead(d) {
     var st = d.summary ? d.summary.state : "never", box = h("div", { class: "node-head" });
     function plain() {
-      clear(box); add(box, [h("h1", { text: d.label || d.node }), pill(st, stateLabel(st)), me.role === "admin" ? h("button", { type: "button", class: "btn ghost small", text: "Rename", onclick: edit }) : null]);
+      var pencil = svg("svg", { viewBox: "0 0 16 16", width: "14", height: "14", "aria-hidden": "true" });
+      pencil.appendChild(svg("path", { d: "M11.2 1.8l3 3L5.4 13.6l-3.9.9.9-3.9zM9.4 3.6l3 3" }));
+      clear(box); add(box, [h("h1", { text: d.label || d.node }), pill(st, stateLabel(st)), me.role === "admin" ? h("button", { type: "button", class: "btn name-btn", title: "The name shown for this site everywhere in the Hive", onclick: edit }, pencil, d.label ? "Rename" : "Give it a name") : null]);
     }
     function edit() {
       if (timer) clearTimeout(timer);      // the page does not refresh under your fingers

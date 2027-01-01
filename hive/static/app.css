@@ -436,3 +436,7 @@ td > details.off { margin: 0; padding: 0; border: 0; } .dense td.muted.opt { whi
 .film-pages button:hover { background: rgba(255, 255, 255, .05); }
 .film-pages button[aria-current] { background: color-mix(in srgb, var(--brand) 30%, transparent); }
 @media (max-width: 900px) { .film-wrap { grid-template-columns: 1fr; } .film { height: 48vh; min-height: 320px; } .film-pages { max-height: none; } }
+/* 2.24: the button that names a site */
+.name-btn { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); border: 1px solid var(--accent); }
+.name-btn:hover { background: var(--accent); color: #14110c; }
+.name-btn svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }

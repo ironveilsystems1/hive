@@ -164,8 +164,8 @@ report is only what a site says about itself, and the page tells you so.
 On the Proxmox host, as root, from a signed release:
 
 ```sh
-scp wasp-hive-2.22.tar.gz root@pve:/root/     # from your workstation
-tar -xzf wasp-hive-2.22.tar.gz && cd wasp-hive-2.22
+scp wasp-hive-2.24.tar.gz root@pve:/root/     # from your workstation
+tar -xzf wasp-hive-2.24.tar.gz && cd wasp-hive-2.24
 apt install -y minisign                       # if the host lacks it
 ./install.sh
 ```
@@ -210,7 +210,7 @@ Signed with the same minisign key as WASP (`WASP_PUBKEY` in `install.sh`;
 also published at `minisign._wasp.ironveil.systems`). Check a download:
 
 ```sh
-minisign -Vm wasp-hive-2.22.tar.gz -P <key from install.sh>
+minisign -Vm wasp-hive-2.24.tar.gz -P <key from install.sh>
 ```
 
 ## Licence

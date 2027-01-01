@@ -26,6 +26,8 @@
   function run(yes, t) { on = yes; if (yes) rep.play(t); else rep.pause(t); $("play").textContent = yes ? "Pause" : "Play"; $("play").setAttribute("aria-label", yes ? "Pause" : "Play"); show(); }
   function go(t) { run(on, Math.min(total, Math.max(0, t))); }
   function start(ev) {
+    // Privacy blockers refuse a file by its name; rrweb.js was one until 2.23.
+    if (!window.rrweb) { say("The player did not load. An ad or privacy blocker in this browser may have stopped it: allow the Hive's address in it and load the page again."); return; }
     var first = ev[0].timestamp, full = ev.findIndex(function (e) { return e.type === 2; });
     if (full < 0 || ev.length < 2) { say("This recording has no page in it: the visitor left too soon."); return; }
     try {

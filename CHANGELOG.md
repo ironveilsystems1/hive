@@ -3,6 +3,16 @@
 WASP Hive's own releases. Before 1.0 the Hive was part of WASP (its history is
 in WASP's CHANGELOG up to 10.50).
 
+## 2.24 — The button that names a site
+
+- **Rename, on a site's page, is easy to find**: bronze, with a pencil, and large enough for a finger. On a site without a name of its own it says *Give it a name*.
+
+## 2.23 — Recordings play beside an ad blocker
+
+- **uBlock Origin and others stopped the player.** The list EasyPrivacy refuses every file called `rrweb.js`, on any site, because trackers use it too.
+  The same file is called `film.js` now. If something else stops the player, it says so instead of staying empty.
+- Visitors of your sites with such a blocker are still neither counted nor recorded. That is their choice, and nothing here works around it.
+
 ## 2.22 — Recordings of pages with a frame inside
 
 - **Some recordings played blank** although all of the page was there: every page with a frame in it, and reCAPTCHA puts one in most pages with a

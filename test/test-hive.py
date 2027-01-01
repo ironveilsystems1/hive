@@ -530,6 +530,13 @@ class Http(unittest.TestCase):
                 c.execute("DELETE FROM audit WHERE action='replay-watched'")
             self.forget_two_clients()
 
+    def test_the_player_has_no_name_a_blocker_refuses(self):
+        """2.23: EasyPrivacy refuses /rrweb.js on every site."""
+        html = self.req("GET", "/")[1].decode() + open(os.path.join(REPO, "hive", "static", "player.html"), encoding="utf-8").read()
+        self.assertNotRegex(html, r"(?i)rrweb|umami|recorder|analytics|track(?:er|ing)")
+        r, raw = self.req("GET", "/film.js")
+        self.assertEqual((r.status, b"rrweb" in raw), (200, True))
+
     def test_a_frame_inside_a_page_does_not_empty_the_recording(self):
         """2.22: reCAPTCHA puts a frame in the page; what was in it took the place of the page."""
         page = {"type": 2, "timestamp": 2, "data": {"node": {"type": 0, "childNodes": [{"type": 2, "tagName": "iframe", "attributes": {}, "childNodes": [], "id": 5}], "id": 1}}}

@@ -1,6 +1,6 @@
 # Parts by others
 
-**rrweb 2.2.2**, `hive/static/rrweb.js` and the end of `hive/static/player.css`: plays recordings. <https://github.com/rrweb-io/rrweb>. Unchanged but for a
+**rrweb 2.2.2**, `hive/static/film.js` and the end of `hive/static/player.css`: plays recordings. <https://github.com/rrweb-io/rrweb>. Unchanged but for a
 comment. The file holds small libraries of its own, also under the MIT licence.
 
 > MIT License

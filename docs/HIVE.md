@@ -557,7 +557,7 @@ VM, then `python3 hive/linkcheck.py links.json` (or `--domain <name>`).
 
 ## A name people know (2.14)
 
-A site is shown under its VM's name, such as `wp06`. To show something better, open the site and press **Rename** (administrators).
+A site is shown under its VM's name, such as `wp06`. To show something better, open the site and press **Give it a name** or **Rename**, the bronze button beside its title (administrators).
 It may be 60 characters long, and no two sites may share one. Everybody who sees the site sees the name, also its client's account
 and the monthly report. `hive-admin`, the library and the VM itself keep the node name, which stays visible in small print.
 *Back to `wp06`* takes the name away again.
